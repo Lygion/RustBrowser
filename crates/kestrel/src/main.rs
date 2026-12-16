@@ -296,11 +296,15 @@ impl App {
     }
 
     fn close_tab(&mut self, id: TabId) {
+        log(&format!("close_tab {id}: {} tabs before, active {:?}", self.tabs.len(), self.tabs.active_id()));
         self.views.remove(&id);
         self.shield.borrow_mut().forget(id);
         let next = self.tabs.close(id);
         if self.tabs.is_empty() {
-            self.new_tab(NEWTAB_URL, false);
+            // Closing the last tab closes the window, like other browsers.
+            // (It used to swap in a fresh New Tab, which looked like the
+            // close button did nothing.)
+            self.exit = Some(false);
             return;
         }
         if let Some(n) = next {
@@ -336,6 +340,7 @@ impl App {
     // -------------------------------------------------------------- commands
 
     fn run(&mut self, cmd: &str) {
+        log(&format!("cmd {cmd}"));
         let active = self.tabs.active_id();
         match cmd {
             "new_tab" => {
@@ -565,10 +570,16 @@ impl App {
             "gpu": self.settings.hardware_acceleration, "cacheMb": self.settings.cache_size_mb,
             "shield": self.shield_state(),
         });
-        let _ = self.chrome.evaluate_script(&format!("K.render({state})"));
+        log(&format!("render: {} tabs, active {:?}", self.tabs.len(), self.tabs.active_id()));
+        if let Err(e) = self.chrome.evaluate_script(&format!("K.render({state})")) {
+            log(&format!("render failed: {e}"));
+        }
     }
 
     fn on_chrome(&mut self, msg: &str) {
+        if !msg.contains("\"hist\"") {
+            log(&format!("ui: {}", &msg[..msg.len().min(300)]));
+        }
         let Ok(m) = serde_json::from_str::<Value>(msg) else { return };
         let id = m["id"].as_u64();
         match m["t"].as_str().unwrap_or("") {
@@ -829,6 +840,33 @@ impl App {
     }
 }
 
+/// Debug log: `kestrel.exe --log` (or KESTREL_LOG=1) appends what the UI
+/// sends and what the browser does to `kestrel.log` next to the exe.
+static LOG: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+
+fn init_log() {
+    let on = std::env::args().any(|a| a == "--log") || std::env::var_os("KESTREL_LOG").is_some();
+    let file = on
+        .then(|| {
+            let path = std::env::current_exe().ok()?.with_file_name("kestrel.log");
+            std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+        })
+        .flatten()
+        .map(std::sync::Mutex::new);
+    let _ = LOG.set(file);
+    if LOG.get().is_some_and(|l| l.is_some()) {
+        std::panic::set_hook(Box::new(|info| log(&format!("PANIC: {info}"))));
+    }
+}
+
+pub fn log(msg: &str) {
+    if let Some(Some(f)) = LOG.get()
+        && let Ok(mut f) = f.lock() {
+            use std::io::Write;
+            let _ = writeln!(f, "{} {}", now_ms(), msg);
+        }
+}
+
 fn clear_cache_marker() -> PathBuf {
     kestrel_core::data_dir().join("clear-cache-pending")
 }
@@ -854,6 +892,8 @@ fn open_with_os(path: &std::path::Path) {
 }
 
 fn main() -> wry::Result<()> {
+    init_log();
+    log(&format!("start {:?}", std::env::args().collect::<Vec<_>>()));
     let dir = kestrel_core::data_dir();
     let paths = Paths {
         settings: dir.join("settings.json"),

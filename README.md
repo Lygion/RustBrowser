@@ -173,13 +173,13 @@ Shortcuts work wherever focus is: in the bar or inside a page.
 | `Alt+←` / `Alt+→`, mouse back/forward | Back / forward |
 | `Ctrl+R` / `F5` | Reload |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset (per tab) |
-| `Ctrl+Shift+P` | Pin / unpin tab (also: right-click a tab) |
+| `Ctrl+Shift+P` | Pin / unpin tab |
 | `Ctrl+Shift+D` | Duplicate tab |
 | `Ctrl+Shift+U` | Unload all background tabs |
 | `F11` | Fullscreen (hides the bar) |
 | `F12` | Developer tools |
 
-Mouse: middle-click closes a tab, drag tabs to reorder.
+Mouse: × or middle-click closes a tab (closing the last tab closes the window), drag tabs to reorder, double-click the empty tab strip for a new tab.
 
 ## Settings
 

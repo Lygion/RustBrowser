@@ -20,8 +20,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 .tab.load .ic{background:none;border:2px solid var(--line);border-top-color:var(--acc);border-radius:50%;animation:spin .7s linear infinite}
 .tab.load .ic *{display:none}
 @keyframes spin{to{transform:rotate(360deg)}}
-.x{width:18px;height:18px;border:0;border-radius:5px;background:none;color:var(--mut);font-size:14px;line-height:1;padding:0;visibility:hidden}
-.tab:hover .x,.tab.on .x{visibility:visible}
+.x{width:18px;height:18px;flex:0 0 18px;border:0;border-radius:5px;background:none;color:var(--mut);font-size:14px;line-height:1;padding:0;opacity:.55}
+.tab:hover .x,.tab.on .x{opacity:1}
 .x:hover{background:var(--line);color:var(--fg)}
 #plus{flex:0 0 30px;border:0;background:none;color:var(--mut);font-size:18px;border-radius:8px}
 #plus:hover{background:var(--tab);color:var(--fg)}
@@ -63,6 +63,7 @@ body.fs #bar{display:none}
 </div>
 <div id="pal"><div id="pbox"><input id="pq" placeholder="Switch tab, search history, run a command… (try: cache 2gb)" spellcheck="false" autocomplete="off"><div id="pl"></div></div></div>
 <script>
+window.addEventListener("error", (e) => { try { window.ipc.postMessage(JSON.stringify({ t: "jserr", m: String(e.message) + " @" + e.lineno })); } catch (_) {} });
 __KEYMAP__
 const $ = (id) => document.getElementById(id);
 const send = (o) => window.ipc.postMessage(JSON.stringify(o));
@@ -140,11 +141,9 @@ function renderTabs() {
   });
   // Middle-click would otherwise start autoscroll on Windows.
   box.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
-  box.addEventListener("contextmenu", (e) => {
-    const el = tabOf(e);
-    e.preventDefault();
-    if (el) send({ t: "pin", id: +el.dataset.id });
-  });
+  // No browser context menu on the tab strip. (Right-click used to pin the
+  // tab silently, which hid its close button. Pin with Ctrl+Shift+P.)
+  box.addEventListener("contextmenu", (e) => e.preventDefault());
   box.addEventListener("dragstart", (e) => { const el = tabOf(e); if (el) e.dataTransfer.setData("text/kestrel-tab", el.dataset.id); });
   box.addEventListener("dragover", (e) => e.preventDefault());
   box.addEventListener("drop", (e) => {
