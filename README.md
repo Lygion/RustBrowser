@@ -55,7 +55,26 @@ crates/
   kestrel/        the app: window, webviews, UI (ui/*.html, ui/*.js)
 ```
 
-## Run it
+## Windows (primary platform)
+
+Kestrel targets Windows 10/11 first. It uses the WebView2 runtime that ships
+with Windows (the same engine as Edge), so there is nothing to install.
+
+* **Prebuilt:** keep `kestrel.exe` and `WebView2Loader.dll` in the same
+  folder and double-click `kestrel.exe`.
+* **Build on Windows:** install Rust from <https://rustup.rs> (MSVC toolchain,
+  with the "Desktop development with C++" build tools), then
+  `cargo build --release`. The exe lands in `target\release\`, with
+  `WebView2Loader.dll` next to it.
+* **Cross-compile from Linux:** `rustup target add x86_64-pc-windows-gnu`,
+  install `mingw-w64`, then `cargo build --release --target x86_64-pc-windows-gnu`.
+
+Windows-only extras: background tabs are switched to WebView2's low-memory
+mode (and the visible one too when the window is minimized), scrollbars and
+form controls follow the dark/light theme, and Edge's built-in `Ctrl+F` find
+bar works in every tab.
+
+## Run it (other platforms)
 
 Needs Rust 1.85+ (edition 2024).
 
@@ -120,15 +139,15 @@ Set `unload_idle_minutes` or `max_loaded_background_tabs` to `0` to disable that
 Kept in priority order, and each item has to earn its place against the
 anti-bloat goal.
 
-1. **Find in page** (`Ctrl+F`) and **downloads** (save-to-folder with a small
+1. **Find in page** on macOS/Linux (Windows already has it) and **downloads** (save-to-folder with a small
    status chip, no download manager window).
 2. **Content blocking** built in, in Rust (e.g. `adblock` crate rules applied
    via the platform content-filter APIs). Fewer requests is the single biggest
    speed and memory win on real sites.
 3. **Address bar suggestions** inline (history + open tabs), reusing the
    quick-switcher ranking.
-4. **Engine-level memory hints**: WebView2 `MemoryUsageTargetLevel=Low` and
-   `TrySuspend` for background tabs on Windows; WebKit memory-pressure settings
+4. **Engine-level memory hints**: WebView2 `TrySuspend` for background tabs
+   (low-memory mode is already on); WebKit memory-pressure settings
    on Linux/macOS; per-tab memory readout in the tab tooltip.
 5. **Private windows** (`Ctrl+Shift+N`, incognito context) and multiple windows.
 6. **Tab hibernation snapshots**: keep scroll position and form state when a

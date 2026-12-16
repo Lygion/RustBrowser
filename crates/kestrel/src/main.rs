@@ -172,6 +172,7 @@ impl App {
                 let _ = p4.send_event(Ev::Page(id, PageEv::NewWindow(url)));
                 NewWindowResponse::Deny
             });
+        b = host::platform_builder(b, self.settings.theme != "light");
         b = match newtab {
             Some(html) => b.with_html(html),
             None => b.with_url(url),
@@ -219,12 +220,14 @@ impl App {
         if let Some(v) = self.active_view()
             && self.tabs.active_id() != Some(id) {
                 let _ = v.set_visible(false);
+                host::set_foreground(v, false);
             }
         self.tabs.activate(id, now_ms());
         self.load_view(id);
         if let Some(v) = self.views.get(&id) {
             let _ = v.set_bounds(self.content_rect());
             let _ = v.set_visible(!self.palette_open);
+            host::set_foreground(v, true);
             let _ = v.focus();
         }
         self.enforce_memory_policy();
@@ -624,6 +627,7 @@ fn main() -> wry::Result<()> {
         .with_title("Kestrel")
         .with_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(480.0, 300.0))
+        .with_window_icon(tao::window::Icon::from_rgba(include_bytes!("../assets/icon-64.rgba").to_vec(), 64, 64).ok())
         .build(&event_loop)
         .expect("failed to create window");
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -639,7 +643,7 @@ fn main() -> wry::Result<()> {
         .with_ipc_handler(move |r| {
             let _ = p.send_event(Ev::Chrome(r.into_body()));
         });
-    let chrome = host.build(chrome_builder)?;
+    let chrome = host.build(host::platform_builder(chrome_builder, settings.theme != "light"))?;
     host::tune_ui_webview(&chrome);
 
     let mut app = App {
@@ -700,8 +704,14 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::Tick) => app.on_tick(),
             Event::WindowEvent { event: WindowEvent::Resized(s), .. } => {
                 let l = s.to_logical::<f64>(app.host.window.scale_factor());
-                app.size = (l.width, l.height);
-                app.layout();
+                // Minimized: let the engine trim the visible tab too.
+                if let Some(v) = app.active_view() {
+                    host::set_foreground(v, l.width >= 1.0 && l.height >= 1.0);
+                }
+                if l.width >= 1.0 && l.height >= 1.0 {
+                    app.size = (l.width, l.height);
+                    app.layout();
+                }
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 app.save();

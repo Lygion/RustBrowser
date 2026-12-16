@@ -57,3 +57,27 @@ pub fn tune_ui_webview(_wv: &WebView) {
         }
     }
 }
+
+/// Tell the engine whether a tab is in the foreground. On Windows, WebView2
+/// trims a background tab's memory (it pages out caches and discards what it
+/// can rebuild) while still keeping the page alive. No-op elsewhere.
+pub fn set_foreground(_wv: &WebView, _foreground: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use wry::{MemoryUsageLevel, WebViewExtWindows};
+        let level = if _foreground { MemoryUsageLevel::Normal } else { MemoryUsageLevel::Low };
+        let _ = _wv.set_memory_usage_level(level);
+    }
+}
+
+/// Platform-specific builder options applied to every webview.
+pub fn platform_builder<'a>(b: WebViewBuilder<'a>, _dark: bool) -> WebViewBuilder<'a> {
+    #[cfg(target_os = "windows")]
+    {
+        use wry::{Theme, WebViewBuilderExtWindows};
+        // Dark/light scrollbars and form controls to match the UI.
+        b.with_theme(if _dark { Theme::Dark } else { Theme::Light })
+    }
+    #[cfg(not(target_os = "windows"))]
+    b
+}
