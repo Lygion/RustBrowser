@@ -85,29 +85,77 @@ function icon(t) {
   } else d.textContent = letter;
   return d;
 }
-function renderTabs() {
-  const box = $("tabs"); box.textContent = "";
-  S.tabs.forEach((t, i) => {
-    const el = document.createElement("div");
-    el.className = "tab" + (t.id === S.active ? " on" : "") + (t.pinned ? " pin" : "") + (t.unloaded ? " off" : "") + (t.loading ? " load" : "");
-    el.title = (t.title || t.url) + (t.unloaded ? "  (unloaded to save memory)" : "");
-    el.draggable = true;
-    el.appendChild(icon(t));
-    const s = document.createElement("span"); s.className = "t"; s.textContent = t.title || (t.url === "kestrel://newtab" ? "New Tab" : t.url) || "New Tab"; el.appendChild(s);
-    const x = document.createElement("button"); x.className = "x"; x.textContent = "×"; x.title = "Close (Ctrl+W)";
-    x.onclick = (e) => { e.stopPropagation(); send({ t: "close", id: t.id }); };
-    el.appendChild(x);
-    el.onmousedown = (e) => { if (e.button === 0) send({ t: "activate", id: t.id }); };
-    el.onauxclick = (e) => { if (e.button === 1) send({ t: "close", id: t.id }); };
-    el.oncontextmenu = (e) => { e.preventDefault(); send({ t: "pin", id: t.id }); };
-    el.ondragstart = (e) => e.dataTransfer.setData("text/kestrel-tab", String(t.id));
-    el.ondragover = (e) => e.preventDefault();
-    el.ondrop = (e) => { e.preventDefault(); const id = +e.dataTransfer.getData("text/kestrel-tab"); if (id) send({ t: "move", id, to: i }); };
-    box.appendChild(el);
-  });
-  const p = document.createElement("button"); p.id = "plus"; p.textContent = "+"; p.title = "New tab (Ctrl+T)";
-  p.onclick = () => cmd("new_tab"); box.appendChild(p);
+// Tab elements are kept and updated in place (never rebuilt), and all mouse
+// handling is delegated to the strip. Rebuilding the DOM on every title or
+// load event used to replace the element under the cursor between mousedown
+// and mouseup, so clicks on × (and +) were lost.
+const tabEls = new Map(); // id -> element
+const plus = document.createElement("button");
+plus.id = "plus"; plus.textContent = "+"; plus.title = "New tab (Ctrl+T)";
+function tabTitle(t) { return t.title || (t.url === "kestrel://newtab" ? "New Tab" : t.url) || "New Tab"; }
+function makeTab(t) {
+  const el = document.createElement("div");
+  el.dataset.id = t.id;
+  el.draggable = true;
+  const s = document.createElement("span"); s.className = "t";
+  const x = document.createElement("button"); x.className = "x"; x.textContent = "\u00d7"; x.title = "Close (Ctrl+W)";
+  el.append(icon(t), s, x);
+  el._iconUrl = t.url;
+  return el;
 }
+function renderTabs() {
+  const box = $("tabs");
+  const seen = new Set();
+  S.tabs.forEach((t, i) => {
+    let el = tabEls.get(t.id);
+    if (!el) { el = makeTab(t); tabEls.set(t.id, el); }
+    seen.add(t.id);
+    el.className = "tab" + (t.id === S.active ? " on" : "") + (t.pinned ? " pin" : "") + (t.unloaded ? " off" : "") + (t.loading ? " load" : "");
+    el.title = tabTitle(t) + (t.unloaded ? "  (unloaded to save memory)" : "");
+    el.dataset.index = i;
+    const title = tabTitle(t);
+    if (el.children[1].textContent !== title) el.children[1].textContent = title;
+    if (host(el._iconUrl) !== host(t.url)) { el.replaceChild(icon(t), el.children[0]); el._iconUrl = t.url; }
+    if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+  });
+  for (const [id, el] of tabEls) if (!seen.has(id)) { el.remove(); tabEls.delete(id); }
+  if (box.lastElementChild !== plus) box.appendChild(plus);
+}
+(function wireTabStrip() {
+  const box = $("tabs");
+  const tabOf = (e) => e.target.closest && e.target.closest(".tab");
+  box.addEventListener("mousedown", (e) => {
+    const el = tabOf(e);
+    if (!el || e.button !== 0 || e.target.closest(".x")) return; // × closes on click, not activate
+    send({ t: "activate", id: +el.dataset.id });
+  });
+  box.addEventListener("click", (e) => {
+    if (e.target === plus) return cmd("new_tab");
+    const el = tabOf(e);
+    if (el && e.target.closest(".x")) { e.stopPropagation(); send({ t: "close", id: +el.dataset.id }); }
+  });
+  box.addEventListener("auxclick", (e) => {
+    const el = tabOf(e);
+    if (el && e.button === 1) { e.preventDefault(); send({ t: "close", id: +el.dataset.id }); }
+  });
+  // Middle-click would otherwise start autoscroll on Windows.
+  box.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
+  box.addEventListener("contextmenu", (e) => {
+    const el = tabOf(e);
+    e.preventDefault();
+    if (el) send({ t: "pin", id: +el.dataset.id });
+  });
+  box.addEventListener("dragstart", (e) => { const el = tabOf(e); if (el) e.dataTransfer.setData("text/kestrel-tab", el.dataset.id); });
+  box.addEventListener("dragover", (e) => e.preventDefault());
+  box.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const el = tabOf(e);
+    const id = +e.dataTransfer.getData("text/kestrel-tab");
+    if (el && id) send({ t: "move", id, to: +el.dataset.index });
+  });
+  // Double-click empty strip space: new tab.
+  box.addEventListener("dblclick", (e) => { if (e.target === box) cmd("new_tab"); });
+})();
 
 // ---------- toolbar ----------
 const url = $("url");
