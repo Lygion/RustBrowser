@@ -55,6 +55,8 @@ pub enum Ev {
     FiltersUpdated(Vec<u8>),
     /// Shield blocked a request in this tab.
     Blocked(TabId),
+    /// Make sure the window is visible.
+    Show,
 }
 
 #[derive(Debug)]
@@ -103,6 +105,8 @@ struct App {
     exit: Option<bool>,
     shield: shield::SharedShield,
     last_filter_check: std::time::Instant,
+    /// Tabs whose page is currently suspended by the engine.
+    suspended: std::collections::HashSet<TabId>,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -247,6 +251,7 @@ impl App {
     /// Destroy a tab's webview; the tab keeps its URL and title.
     fn unload(&mut self, id: TabId) {
         self.views.remove(&id);
+        self.suspended.remove(&id);
         self.shield.borrow_mut().forget(id);
         if let Some(t) = self.tabs.get_mut(id) {
             t.unloaded = true;
@@ -254,10 +259,37 @@ impl App {
         }
     }
 
+    /// Suspend background tabs that have been hidden for a minute (WebView2:
+    /// scripts and timers stop and memory is trimmed further; skipped while a
+    /// tab plays audio). Showing the tab resumes it instantly.
+    fn suspend_idle_tabs(&mut self) {
+        let now = now_ms();
+        let active = self.tabs.active_id();
+        for t in self.tabs.tabs() {
+            if Some(t.id) == active || t.unloaded || t.loading || self.suspended.contains(&t.id) {
+                continue;
+            }
+            if now.saturating_sub(t.last_active_ms) < 60_000 {
+                continue;
+            }
+            if let Some(v) = self.views.get(&t.id)
+                && host::try_suspend(v) {
+                    log(&format!("suspended tab {}", t.id));
+                    self.suspended.insert(t.id);
+                }
+        }
+    }
+
     fn enforce_memory_policy(&mut self) {
         let idle_ms = self.settings.unload_idle_minutes * 60_000;
-        let ids = unload_candidates(&self.tabs, now_ms(), idle_ms, self.settings.max_loaded_background_tabs);
+        let ids: Vec<TabId> =
+            unload_candidates(&self.tabs, now_ms(), idle_ms, self.settings.max_loaded_background_tabs)
+                .into_iter()
+                // Never cut off music or a video playing in the background.
+                .filter(|id| !self.views.get(id).is_some_and(host::is_playing_audio))
+                .collect();
         for id in &ids {
+            log(&format!("unloaded tab {id} to free memory"));
             self.unload(*id);
         }
         if !ids.is_empty() {
@@ -277,6 +309,7 @@ impl App {
                 host::set_foreground(v, false);
             }
         self.tabs.activate(id, now_ms());
+        self.suspended.remove(&id);
         self.load_view(id);
         if let Some(v) = self.views.get(&id) {
             let _ = v.set_bounds(self.content_rect());
@@ -584,6 +617,10 @@ impl App {
         let id = m["id"].as_u64();
         match m["t"].as_str().unwrap_or("") {
             "ready" => {
+                log("ui ready");
+                // The window stays hidden until the UI has painted, so it never
+                // flashes white or empty on startup.
+                self.host.window.set_visible(true);
                 self.chrome_ready = true;
                 self.render();
                 self.send_predictions();
@@ -731,6 +768,9 @@ impl App {
                 if !(internal && t.url == NEWTAB_URL) {
                     t.url = url.clone();
                 }
+                if !started {
+                    log(&format!("page loaded in tab {id}: {}", &url[..url.len().min(80)]));
+                }
                 if !started && !internal {
                     self.history.visit(&url, now_ms());
                     self.history_rev += 1;
@@ -819,6 +859,7 @@ impl App {
             self.send_predictions();
         }
         self.enforce_memory_policy();
+        self.suspend_idle_tabs();
         if self.dirty {
             self.save();
         }
@@ -842,6 +883,13 @@ impl App {
 
 /// Debug log: `kestrel.exe --log` (or KESTREL_LOG=1) appends what the UI
 /// sends and what the browser does to `kestrel.log` next to the exe.
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Milliseconds since the process started (for startup timing in the log).
+fn uptime_ms() -> u128 {
+    START.get().map(|s| s.elapsed().as_millis()).unwrap_or(0)
+}
+
 static LOG: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
 
 fn init_log() {
@@ -863,7 +911,7 @@ pub fn log(msg: &str) {
     if let Some(Some(f)) = LOG.get()
         && let Ok(mut f) = f.lock() {
             use std::io::Write;
-            let _ = writeln!(f, "{} {}", now_ms(), msg);
+            let _ = writeln!(f, "{} +{}ms {}", now_ms(), uptime_ms(), msg);
         }
 }
 
@@ -892,6 +940,7 @@ fn open_with_os(path: &std::path::Path) {
 }
 
 fn main() -> wry::Result<()> {
+    let _ = START.set(std::time::Instant::now());
     init_log();
     log(&format!("start {:?}", std::env::args().collect::<Vec<_>>()));
     let dir = kestrel_core::data_dir();
@@ -910,6 +959,8 @@ fn main() -> wry::Result<()> {
     }
     let _ = std::fs::create_dir_all(&cache_dir);
     let engine = host::EngineOptions {
+        #[cfg(target_os = "windows")]
+        env: Default::default(),
         dark: settings.theme != "light",
         gpu: settings.hardware_acceleration,
         cache_dir,
@@ -917,13 +968,16 @@ fn main() -> wry::Result<()> {
     };
     let restarted = std::env::args().any(|a| a == "--restarted");
 
+    log("settings, history and cache folder loaded");
     host::init()?;
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    log("event loop ready");
     let window = WindowBuilder::new()
         .with_title("Kestrel")
         .with_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(480.0, 300.0))
+        .with_visible(false)
         .with_window_icon(tao::window::Icon::from_rgba(include_bytes!("../assets/icon-64.rgba").to_vec(), 64, 64).ok())
         .build(&event_loop)
         .expect("failed to create window");
@@ -931,6 +985,7 @@ fn main() -> wry::Result<()> {
     let host = Host::new(window);
     let mut ctx = WebContext::new(Some(dir.join("web")));
 
+    log("window created");
     let chrome_html = CHROME_HTML.replace("__KEYMAP__", KEYMAP_JS);
     // After a relaunch the previous instance's engine may still be shutting
     // down, and WebView2 refuses a profile in use with different options, so
@@ -947,7 +1002,10 @@ fn main() -> wry::Result<()> {
                 let _ = p.send_event(Ev::Chrome(r.into_body()));
             });
         match host.build(host::platform_builder(b, &engine)) {
-            Ok(c) => break c,
+            Ok(c) => {
+                host::remember_environment(&c, &engine);
+                break c;
+            }
             Err(e) => {
                 attempts -= 1;
                 if attempts == 0 {
@@ -960,6 +1018,7 @@ fn main() -> wry::Result<()> {
     host::tune_ui_webview(&chrome);
 
     let settings_for_shield = settings.clone();
+    log("ui webview created");
     let mut app = App {
         host,
         ctx,
@@ -981,6 +1040,7 @@ fn main() -> wry::Result<()> {
         exit: None,
         shield: shield::Shield::new(&settings_for_shield),
         last_filter_check: std::time::Instant::now(),
+        suspended: Default::default(),
     };
     if filters::needs_update() {
         app.update_filters();
@@ -1009,6 +1069,13 @@ fn main() -> wry::Result<()> {
         }
     }
 
+    // Safety net: show the window even if the UI never reports ready.
+    let p = proxy.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        let _ = p.send_event(Ev::Show);
+    });
+
     // Housekeeping timer. Sleeps between ticks; costs nothing while idle.
     std::thread::spawn(move || {
         loop {
@@ -1027,6 +1094,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::Tick) => app.on_tick(),
             Event::UserEvent(Ev::CacheUsage(b)) => app.on_cache_usage(b),
             Event::UserEvent(Ev::Blocked(t)) => app.on_blocked(t),
+            Event::UserEvent(Ev::Show) => app.host.window.set_visible(true),
             Event::UserEvent(Ev::FiltersUpdated(bytes)) => {
                 app.shield.borrow_mut().filters.replace(&bytes);
                 app.render();

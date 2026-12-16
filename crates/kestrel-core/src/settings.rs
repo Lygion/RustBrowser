@@ -44,8 +44,8 @@ impl Default for Settings {
         Self {
             search_url: "https://duckduckgo.com/?q={}".into(),
             restore_session: true,
-            unload_idle_minutes: 30,
-            max_loaded_background_tabs: 6,
+            unload_idle_minutes: 10,
+            max_loaded_background_tabs: 4,
             accent: "#4fd1c5".into(),
             hardware_acceleration: true,
             cache_size_mb: 1024,
@@ -67,10 +67,17 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(path: &std::path::Path) -> Self {
-        std::fs::read(path)
+        let mut s: Self = std::fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Earlier builds wrote 30 min / 6 tabs as defaults. Move untouched
+        // old defaults to the leaner new ones; custom values are kept.
+        if s.unload_idle_minutes == 30 && s.max_loaded_background_tabs == 6 {
+            s.unload_idle_minutes = 10;
+            s.max_loaded_background_tabs = 4;
+        }
+        s
     }
 
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
@@ -86,6 +93,6 @@ mod tests {
     fn partial_json_fills_defaults() {
         let s: Settings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
         assert_eq!(s.theme, "light");
-        assert_eq!(s.unload_idle_minutes, 30);
+        assert_eq!(s.unload_idle_minutes, 10);
     }
 }

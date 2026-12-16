@@ -70,11 +70,51 @@ pub fn set_foreground(_wv: &WebView, _foreground: bool) {
     }
 }
 
+/// Is the tab's page playing sound right now? (Windows; false elsewhere.)
+pub fn is_playing_audio(_wv: &WebView) -> bool {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+        use windows::core::Interface;
+        use wry::WebViewExtWindows;
+        if let Ok(c8) = _wv.webview().cast::<ICoreWebView2_8>() {
+            let mut playing = windows_core::BOOL::default();
+            return c8.IsDocumentPlayingAudio(&mut playing).is_ok() && playing.as_bool();
+        }
+    }
+    false
+}
+
+/// Suspend a hidden tab's page (timers, scripts and rendering stop, and the
+/// engine releases what it can) unless it is playing audio. WebView2 resumes
+/// it automatically when the tab is shown again. Returns true if requested.
+pub fn try_suspend(_wv: &WebView) -> bool {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+        use webview2_com::TrySuspendCompletedHandler;
+        use windows::core::Interface;
+        use wry::WebViewExtWindows;
+        if is_playing_audio(_wv) {
+            return false;
+        }
+        let core = _wv.webview();
+        if let Ok(c3) = core.cast::<ICoreWebView2_3>() {
+            return c3.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())))).is_ok();
+        }
+    }
+    false
+}
+
 /// Engine options shared by every webview. On Windows these become WebView2
 /// browser arguments, which must be identical for all webviews in a profile.
 #[derive(Clone)]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub struct EngineOptions {
+    /// The WebView2 environment created with the first webview. Every later
+    /// webview reuses it, which skips a per-tab environment setup round trip.
+    #[cfg(target_os = "windows")]
+    pub env: std::cell::RefCell<Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>>,
     pub dark: bool,
     pub gpu: bool,
     pub cache_dir: std::path::PathBuf,
@@ -87,6 +127,9 @@ impl EngineOptions {
     pub fn browser_args(&self) -> String {
         // Hide Edge's mini-menu and PDF toolbar UI. (SmartScreen stays on.)
         let mut a = String::from("--disable-features=msWebOOUI,msPdfOOUI");
+        // Back/forward cache: Back and Forward restore the page from memory
+        // instantly instead of reloading it.
+        a.push_str(" --enable-features=BackForwardCache");
         if self.gpu {
             // Rasterize pages on the GPU and hand tiles straight to the
             // compositor without a CPU copy; decode video on the GPU.
@@ -110,12 +153,27 @@ pub fn platform_builder<'a>(b: WebViewBuilder<'a>, _opts: &EngineOptions) -> Web
     #[cfg(target_os = "windows")]
     {
         use wry::{Theme, WebViewBuilderExtWindows};
+        let b = match _opts.env.borrow().clone() {
+            Some(env) => b.with_environment(env),
+            None => b,
+        };
         b.with_additional_browser_args(_opts.browser_args())
             // Dark/light scrollbars and form controls to match the UI.
             .with_theme(if _opts.dark { Theme::Dark } else { Theme::Light })
     }
     #[cfg(not(target_os = "windows"))]
     b
+}
+
+/// Remember the environment of the first webview so the rest share it.
+pub fn remember_environment(_wv: &WebView, _opts: &EngineOptions) {
+    #[cfg(target_os = "windows")]
+    {
+        use wry::WebViewExtWindows;
+        if _opts.env.borrow().is_none() {
+            *_opts.env.borrow_mut() = Some(_wv.environment());
+        }
+    }
 }
 
 /// After a page webview is created: apply the GPU setting on Linux.

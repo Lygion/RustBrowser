@@ -9,14 +9,16 @@ address bar, a quick switcher, and a browser that keeps memory down on its own.
 
 ![Kestrel new tab page](docs/screenshot.png)
 
-## Numbers (Linux, measured on a headless test display)
+## Numbers (measured on a Windows 11 desktop, WebView2 159)
 
 | | |
 |---|---|
-| Release binary | **3.8 MB** on Windows, including the ad-blocking engine |
-| Launch to window | **~65 ms** |
-| Unloaded tab | **0 MB** — no web process at all |
-| Restored session | tabs come back unloaded, cost nothing until visited |
+| Release binary | **3.8 MB**, including the ad-blocking engine |
+| Window up | **~15 ms** after launch (shown once the UI has painted, ~280 ms) |
+| Ad-block engine | loads in ~6 ms, ~3 µs per request check |
+| 5 heavy sites open (YouTube, Reddit, BBC, GitHub, Wikipedia) | ~1.0 GB private memory, all engine processes included |
+| Unloaded tab | **0 MB**: its web process is gone; URL and title kept |
+| Restored session | tabs come back unloaded and cost nothing until visited |
 
 ## Architecture, and why
 
@@ -40,8 +42,8 @@ address bar, a quick switcher, and a browser that keeps memory down on its own.
   framework, rendered without GPU compositing on Linux to keep its process small.
 * **Memory is managed by unloading, not by throttling.** The most effective
   memory saving is to not keep pages alive that you aren't looking at. Kestrel
-  destroys the webview of background tabs that have been idle (default 30 min)
-  and keeps at most 6 background tabs loaded (least recently used go first).
+  destroys the webview of background tabs that have been idle (default 10 min)
+  and keeps at most 4 background tabs loaded (least recently used go first).
   Pinned tabs and the active tab are never unloaded. An unloaded tab keeps its
   URL and title (shown dimmed/italic) and reloads when you click it.
   `Ctrl+Shift+U` unloads every background tab immediately.
@@ -190,8 +192,8 @@ Mouse: × or middle-click closes a tab (closing the last tab closes the window),
 {
   "search_url": "https://duckduckgo.com/?q={}",
   "restore_session": true,
-  "unload_idle_minutes": 30,
-  "max_loaded_background_tabs": 6,
+  "unload_idle_minutes": 10,
+  "max_loaded_background_tabs": 4,
   "accent": "#4fd1c5",
   "theme": "dark",
   "speed_dial": [["GitHub", "https://github.com"]]
