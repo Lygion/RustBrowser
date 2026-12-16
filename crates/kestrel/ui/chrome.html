@@ -56,7 +56,7 @@ body.fs #bar{display:none}
     <button class="b" id="menu" title="Everything (Ctrl+K)">&#8943;</button>
   </div>
 </div>
-<div id="pal"><div id="pbox"><input id="pq" placeholder="Switch tab, search history, run a command…" spellcheck="false" autocomplete="off"><div id="pl"></div></div></div>
+<div id="pal"><div id="pbox"><input id="pq" placeholder="Switch tab, search history, run a command… (try: cache 2gb)" spellcheck="false" autocomplete="off"><div id="pl"></div></div></div>
 <script>
 __KEYMAP__
 const $ = (id) => document.getElementById(id);
@@ -108,8 +108,33 @@ function renderTabs() {
 const url = $("url");
 function shownUrl(u) { return u === "kestrel://newtab" ? "" : u; }
 url.addEventListener("focus", () => setTimeout(() => url.select(), 0));
+
+// ---------- address bar prediction ----------
+// Candidates arrive from Rust (your most visited sites, then popular sites).
+// Matching runs locally on each keystroke: no round trip, no network.
+let PRED = [];
+function bare(v) { return v.trimStart().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/^www\./, ""); }
+function predict(v) {
+  const t = bare(v);
+  if (!t || /\s/.test(t)) return null;
+  for (const c of PRED) if (c.length > t.length && c.startsWith(t)) return c;
+  return null;
+}
+url.addEventListener("input", (e) => {
+  // Only complete while typing forward, never after a delete or paste.
+  if (e.inputType !== "insertText") return;
+  const v = url.value;
+  if (url.selectionStart !== v.length) return;
+  const m = predict(v);
+  if (!m) return;
+  url.value = v + m.slice(bare(v).length);
+  url.setSelectionRange(v.length, url.value.length);
+});
+function hasCompletion() { return url.selectionStart < url.value.length && url.selectionEnd === url.value.length && url.selectionStart > 0; }
 url.addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); const q = url.value; url.blur(); send({ t: "go", q }); }
+  else if (e.key === "Escape" && hasCompletion()) { e.preventDefault(); url.value = url.value.slice(0, url.selectionStart); }
+  else if ((e.key === "Tab" || e.key === "ArrowRight") && hasCompletion()) { e.preventDefault(); url.setSelectionRange(url.value.length, url.value.length); }
   else if (e.key === "Escape") { url.value = shownUrl(S.url); url.blur(); send({ t: "focus_page" }); }
 });
 $("back").onclick = () => cmd("back");
@@ -124,9 +149,11 @@ const COMMANDS = [
   ["Unload background tabs (free memory)", "unload_background", "Ctrl+Shift+U"],
   ["Toggle light / dark theme", "toggle_theme", ""], ["Toggle fullscreen", "fullscreen", "F11"],
   ["Developer tools", "devtools", "F12"], ["Clear browsing history", "clear_history", ""],
+  ["Clear site cache (restarts)", "clear_cache", ""], ["Restart Kestrel", "restart", ""],
   ["Open settings file", "open_settings", ""],
 ];
-let items = [], sel = 0, hist = [];
+let items = [], sel = 0, hist = [], cacheInfo = null;
+function sizeMb(p) { const [n, u] = p.split(" "); return +n * (u === "GB" ? 1024 : 1); }
 function scoreMatch(q, s) { s = s.toLowerCase(); return q.split(/\s+/).every((w) => s.includes(w)); }
 function buildItems() {
   const q = $("pq").value.trim().toLowerCase();
@@ -134,8 +161,18 @@ function buildItems() {
   if (q) items.push({ k: "go", l: $("pq").value.trim(), run: () => send({ t: "go", q: $("pq").value }) });
   for (const t of S.tabs) if (!q || scoreMatch(q, t.title + " " + t.url))
     items.push({ k: "tab", l: t.title || (t.url === "kestrel://newtab" ? "New Tab" : t.url), u: shownUrl(t.url), run: () => send({ t: "activate", id: t.id }) });
-  for (const [l, c, sc] of COMMANDS) if (q && scoreMatch(q, l))
+  const gpuLabel = "Hardware acceleration: " + (S.gpu ? "ON, turn off" : "OFF, turn on") + " (restarts)";
+  for (const [l, c, sc] of [...COMMANDS, [gpuLabel, "toggle_gpu", ""]]) if (q && scoreMatch(q, l + " gpu"))
     items.push({ k: "cmd", l, u: sc, run: () => cmd(c) });
+  // Site cache size: "cache 2gb", "cache 512" or pick a preset.
+  if (q && "site cache size storage".split(" ").some((w) => w.startsWith(q.split(/\s+/)[0]))) {
+    const m = q.match(/^\S+\s+([\d.]+\s*(?:gb|g|mb|m)?)$/);
+    if (cacheInfo) items.push({ k: "cache", l: `Site cache: ${cacheInfo.usedMb} MB used of ${cacheInfo.limitMb} MB`, u: cacheInfo.dir, run: () => {} });
+    // An explicit size ("cache 2gb") goes to the top so Enter applies it.
+    if (m) items.unshift({ k: "cache", l: `Set site cache size to ${m[1].toUpperCase()} (restarts)`, run: () => send({ t: "cache_size", v: m[1] }) });
+    else for (const p of ["256 MB", "512 MB", "1 GB", "2 GB", "4 GB", "8 GB", "16 GB"])
+      items.push({ k: "cache", l: `Set site cache size to ${p} (restarts)` + (sizeMb(p) === S.cacheMb ? "  (current)" : ""), run: () => send({ t: "cache_size", v: p }) });
+  }
   const open = new Set(S.tabs.map((t) => t.url));
   for (const h of hist) if (!open.has(h.url))
     items.push({ k: "history", l: h.title || h.url, u: h.url, run: () => send({ t: "go", q: h.url }) });
@@ -197,6 +234,8 @@ window.K = {
   },
   closePalette() { $("pal").classList.remove("on"); send({ t: "palette", open: false }); },
   hist(list) { hist = list; buildItems(); },
+  predictions(list) { PRED = list; },
+  cacheInfo(info) { cacheInfo = info; if ($("pal").classList.contains("on")) buildItems(); },
   fullscreen(on) { document.body.classList.toggle("fs", on); },
 };
 // Never let a dropped link or file navigate the browser UI itself.

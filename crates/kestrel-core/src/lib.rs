@@ -7,6 +7,8 @@
 pub mod history;
 pub mod memory;
 pub mod omnibox;
+pub mod popular;
+pub mod cache;
 pub mod settings;
 pub mod tabs;
 

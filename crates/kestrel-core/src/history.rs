@@ -62,6 +62,10 @@ impl History {
         hits.into_iter().take(limit).map(|(e, _)| e).collect()
     }
 
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
     pub fn clear(&mut self) {
         self.entries.clear();
     }

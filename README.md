@@ -74,6 +74,39 @@ mode (and the visible one too when the window is minimized), scrollbars and
 form controls follow the dark/light theme, and Edge's built-in `Ctrl+F` find
 bar works in every tab.
 
+## Hardware acceleration
+
+On by default. On Windows Kestrel starts WebView2 with GPU rasterization,
+zero-copy tile upload and GPU video decode, on top of WebView2's GPU
+compositing, WebGL and canvas acceleration. If a driver misbehaves, turn it off:
+`Ctrl+K` → "Hardware acceleration" (Kestrel restarts in a second, tabs kept).
+Setting: `"hardware_acceleration": true`.
+
+## Site cache
+
+Kestrel keeps a cache of the sites you visit in a `cache` folder **next to
+`kestrel.exe`** (or in the data folder if the exe's folder is read-only).
+Every page, script, style, image and font is stored there. On a revisit the
+engine asks the server only whether each file changed (ETag /
+If-Modified-Since): unchanged files load from disk, only changed ones are
+downloaded. Compiled JavaScript is cached as well, so revisited sites skip
+script compilation too. When the cache is full, the least recently used
+entries are dropped.
+
+Choose its size from `Ctrl+K`: type `cache` to see usage and presets
+(256 MB to 16 GB), or type an exact size such as `cache 3gb` or
+`cache 750mb` and press Enter. "Clear site cache" empties it. Both restart
+Kestrel, which takes about a second and keeps your tabs. Settings:
+`"cache_size_mb": 1024`, `"cache_dir": ""` (empty = next to the exe).
+
+## Address bar prediction
+
+As you type, the address bar completes the site you most likely mean, inline:
+your most visited sites first, then a built-in list of popular sites. `Enter`
+goes there, `Tab` or `→` accepts it and keeps typing, `Esc` drops it,
+`Backspace` removes it. Matching runs locally on each keystroke: no network
+request and nothing you type leaves the browser.
+
 ## Run it (other platforms)
 
 Needs Rust 1.85+ (edition 2024).

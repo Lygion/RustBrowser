@@ -70,14 +70,67 @@ pub fn set_foreground(_wv: &WebView, _foreground: bool) {
     }
 }
 
+/// Engine options shared by every webview. On Windows these become WebView2
+/// browser arguments, which must be identical for all webviews in a profile.
+#[derive(Clone)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub struct EngineOptions {
+    pub dark: bool,
+    pub gpu: bool,
+    pub cache_dir: std::path::PathBuf,
+    pub cache_bytes: u64,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+impl EngineOptions {
+    /// Chromium switches for WebView2.
+    pub fn browser_args(&self) -> String {
+        // Hide Edge's mini-menu and PDF toolbar UI. (SmartScreen stays on.)
+        let mut a = String::from("--disable-features=msWebOOUI,msPdfOOUI");
+        if self.gpu {
+            // Rasterize pages on the GPU and hand tiles straight to the
+            // compositor without a CPU copy; decode video on the GPU.
+            a.push_str(" --enable-gpu-rasterization --enable-zero-copy --enable-accelerated-video-decode");
+        } else {
+            a.push_str(" --disable-gpu --disable-gpu-compositing");
+        }
+        let dir = self.cache_dir.display().to_string();
+        if dir.contains(' ') {
+            a.push_str(&format!(" --disk-cache-dir=\"{dir}\""));
+        } else {
+            a.push_str(&format!(" --disk-cache-dir={dir}"));
+        }
+        a.push_str(&format!(" --disk-cache-size={}", self.cache_bytes));
+        a
+    }
+}
+
 /// Platform-specific builder options applied to every webview.
-pub fn platform_builder<'a>(b: WebViewBuilder<'a>, _dark: bool) -> WebViewBuilder<'a> {
+pub fn platform_builder<'a>(b: WebViewBuilder<'a>, _opts: &EngineOptions) -> WebViewBuilder<'a> {
     #[cfg(target_os = "windows")]
     {
         use wry::{Theme, WebViewBuilderExtWindows};
-        // Dark/light scrollbars and form controls to match the UI.
-        b.with_theme(if _dark { Theme::Dark } else { Theme::Light })
+        b.with_additional_browser_args(_opts.browser_args())
+            // Dark/light scrollbars and form controls to match the UI.
+            .with_theme(if _opts.dark { Theme::Dark } else { Theme::Light })
     }
     #[cfg(not(target_os = "windows"))]
     b
+}
+
+/// After a page webview is created: apply the GPU setting on Linux.
+pub fn tune_tab_webview(_wv: &WebView, _opts: &EngineOptions) {
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+        use wry::WebViewExtUnix;
+        if let Some(settings) = WebViewExt::settings(&_wv.webview()) {
+            settings.set_hardware_acceleration_policy(if _opts.gpu {
+                HardwareAccelerationPolicy::Always
+            } else {
+                HardwareAccelerationPolicy::Never
+            });
+            settings.set_enable_webgl(_opts.gpu);
+        }
+    }
 }

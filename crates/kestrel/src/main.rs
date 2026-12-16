@@ -47,6 +47,8 @@ pub enum Ev {
     Page(TabId, PageEv),
     /// Periodic housekeeping (unload idle tabs, persist state).
     Tick,
+    /// Bytes currently used by the site cache (measured off the main thread).
+    CacheUsage(u64),
 }
 
 #[derive(Debug)]
@@ -85,6 +87,12 @@ struct App {
     palette_open: bool,
     fullscreen: bool,
     dirty: bool,
+    engine: host::EngineOptions,
+    /// Bumped on every history change; prediction list is re-sent when it moves.
+    history_rev: u64,
+    sent_rev: u64,
+    /// Set by commands that need the event loop to exit (true = relaunch).
+    exit: Option<bool>,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -172,13 +180,14 @@ impl App {
                 let _ = p4.send_event(Ev::Page(id, PageEv::NewWindow(url)));
                 NewWindowResponse::Deny
             });
-        b = host::platform_builder(b, self.settings.theme != "light");
+        b = host::platform_builder(b, &self.engine);
         b = match newtab {
             Some(html) => b.with_html(html),
             None => b.with_url(url),
         };
         match self.host.build(b) {
             Ok(v) => {
+                host::tune_tab_webview(&v, &self.engine);
                 if (zoom - 1.0).abs() > 0.001 {
                     let _ = v.zoom(zoom);
                 }
@@ -411,6 +420,7 @@ impl App {
             }
             "toggle_theme" => {
                 self.settings.theme = if self.settings.theme == "light" { "dark" } else { "light" }.into();
+                self.engine.dark = self.settings.theme != "light";
                 let _ = self.settings.save(&self.paths.settings);
                 let bg = bg_color(&self.settings.theme);
                 for v in self.views.values() {
@@ -418,6 +428,18 @@ impl App {
                 }
                 self.render();
             }
+            "toggle_gpu" => {
+                self.settings.hardware_acceleration = !self.settings.hardware_acceleration;
+                let _ = self.settings.save(&self.paths.settings);
+                self.exit = Some(true);
+            }
+            "clear_cache" => {
+                // The engine holds the cache open, so it is emptied on the
+                // way back up, before any webview exists.
+                let _ = std::fs::write(clear_cache_marker(), b"");
+                self.exit = Some(true);
+            }
+            "restart" => self.exit = Some(true),
             "clear_history" => {
                 self.history.clear();
                 let _ = self.history.save(&self.paths.history);
@@ -459,6 +481,7 @@ impl App {
             "zoom": active.map(|t| t.zoom).unwrap_or(1.0),
             "canBack": can_back, "canFwd": can_fwd,
             "theme": self.settings.theme, "accent": self.settings.accent,
+            "gpu": self.settings.hardware_acceleration, "cacheMb": self.settings.cache_size_mb,
         });
         let _ = self.chrome.evaluate_script(&format!("K.render({state})"));
     }
@@ -470,6 +493,7 @@ impl App {
             "ready" => {
                 self.chrome_ready = true;
                 self.render();
+                self.send_predictions();
             }
             "cmd" => self.run(m["c"].as_str().unwrap_or("")),
             "go" => {
@@ -504,6 +528,21 @@ impl App {
             "palette" => {
                 self.palette_open = m["open"].as_bool().unwrap_or(false);
                 self.layout();
+                if self.palette_open {
+                    let dir = self.engine.cache_dir.clone();
+                    let p = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let _ = p.send_event(Ev::CacheUsage(kestrel_core::cache::dir_size(&dir)));
+                    });
+                }
+            }
+            "cache_size" => {
+                if let Some(mb) = kestrel_core::cache::parse_size_mb(m["v"].as_str().unwrap_or(""))
+                    && mb != self.settings.cache_size_mb {
+                        self.settings.cache_size_mb = mb;
+                        let _ = self.settings.save(&self.paths.settings);
+                        self.exit = Some(true);
+                    }
             }
             "hist" => {
                 let q = m["q"].as_str().unwrap_or("");
@@ -563,6 +602,7 @@ impl App {
                 }
                 if !started && !internal {
                     self.history.visit(&url, now_ms());
+                    self.history_rev += 1;
                 }
                 self.dirty = true;
                 self.render();
@@ -575,7 +615,30 @@ impl App {
         }
     }
 
+    /// Send the address bar its prediction list (your sites, then popular).
+    fn send_predictions(&mut self) {
+        if !self.chrome_ready {
+            return;
+        }
+        self.sent_rev = self.history_rev;
+        let list = kestrel_core::popular::candidates(&self.history, 2000);
+        let _ = self.chrome.evaluate_script(&format!("K.predictions({})", json!(list)));
+    }
+
+    fn on_cache_usage(&self, used: u64) {
+        let info = json!({
+            "usedMb": (used as f64 / 1_048_576.0).round(),
+            "limitMb": self.settings.cache_size_mb,
+            "dir": self.engine.cache_dir.display().to_string(),
+            "gpu": self.settings.hardware_acceleration,
+        });
+        let _ = self.chrome.evaluate_script(&format!("K.cacheInfo({info})"));
+    }
+
     fn on_tick(&mut self) {
+        if self.history_rev != self.sent_rev {
+            self.send_predictions();
+        }
         self.enforce_memory_policy();
         if self.dirty {
             self.save();
@@ -595,6 +658,18 @@ impl App {
             let _ = kestrel_core::write_atomic(&self.paths.session, &bytes);
         }
         let _ = self.history.save(&self.paths.history);
+    }
+}
+
+fn clear_cache_marker() -> PathBuf {
+    kestrel_core::data_dir().join("clear-cache-pending")
+}
+
+/// Relaunch Kestrel (used after changing engine settings, which WebView2 only
+/// reads at startup). The new instance waits for this one's engine to exit.
+fn relaunch() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).arg("--restarted").spawn();
     }
 }
 
@@ -620,6 +695,20 @@ fn main() -> wry::Result<()> {
     let settings = Settings::load(&paths.settings);
     let history = History::load(&paths.history);
 
+    let cache_dir = kestrel_core::cache::resolve_dir(&settings.cache_dir);
+    if clear_cache_marker().exists() {
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let _ = std::fs::remove_file(clear_cache_marker());
+    }
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let engine = host::EngineOptions {
+        dark: settings.theme != "light",
+        gpu: settings.hardware_acceleration,
+        cache_dir,
+        cache_bytes: kestrel_core::cache::clamp_mb(settings.cache_size_mb) * 1024 * 1024,
+    };
+    let restarted = std::env::args().any(|a| a == "--restarted");
+
     host::init()?;
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -634,16 +723,32 @@ fn main() -> wry::Result<()> {
     let host = Host::new(window);
     let mut ctx = WebContext::new(Some(dir.join("web")));
 
-    let p = proxy.clone();
-    let chrome_builder = WebViewBuilder::new_with_web_context(&mut ctx)
-        .with_html(CHROME_HTML.replace("__KEYMAP__", KEYMAP_JS))
-        .with_bounds(rect(0.0, 0.0, size.width, BAR_H))
-        .with_background_color(bg_color(&settings.theme))
-        .with_hotkeys_zoom(false)
-        .with_ipc_handler(move |r| {
-            let _ = p.send_event(Ev::Chrome(r.into_body()));
-        });
-    let chrome = host.build(host::platform_builder(chrome_builder, settings.theme != "light"))?;
+    let chrome_html = CHROME_HTML.replace("__KEYMAP__", KEYMAP_JS);
+    // After a relaunch the previous instance's engine may still be shutting
+    // down, and WebView2 refuses a profile in use with different options, so
+    // retry for a few seconds.
+    let mut attempts = if restarted { 40 } else { 1 };
+    let chrome = loop {
+        let p = proxy.clone();
+        let b = WebViewBuilder::new_with_web_context(&mut ctx)
+            .with_html(chrome_html.clone())
+            .with_bounds(rect(0.0, 0.0, size.width, BAR_H))
+            .with_background_color(bg_color(&settings.theme))
+            .with_hotkeys_zoom(false)
+            .with_ipc_handler(move |r| {
+                let _ = p.send_event(Ev::Chrome(r.into_body()));
+            });
+        match host.build(host::platform_builder(b, &engine)) {
+            Ok(c) => break c,
+            Err(e) => {
+                attempts -= 1;
+                if attempts == 0 {
+                    return Err(e);
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    };
     host::tune_ui_webview(&chrome);
 
     let mut app = App {
@@ -661,10 +766,14 @@ fn main() -> wry::Result<()> {
         palette_open: false,
         fullscreen: false,
         dirty: false,
+        engine,
+        history_rev: 0,
+        sent_rev: 0,
+        exit: None,
     };
 
     // Tabs: URLs from the command line, else last session, else a new tab.
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect();
     let mut first = None;
     if args.is_empty() && app.settings.restore_session {
         let saved: Session = std::fs::read(&app.paths.session)
@@ -702,6 +811,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::Chrome(m)) => app.on_chrome(&m),
             Event::UserEvent(Ev::Page(id, ev)) => app.on_page(id, ev),
             Event::UserEvent(Ev::Tick) => app.on_tick(),
+            Event::UserEvent(Ev::CacheUsage(b)) => app.on_cache_usage(b),
             Event::WindowEvent { event: WindowEvent::Resized(s), .. } => {
                 let l = s.to_logical::<f64>(app.host.window.scale_factor());
                 // Minimized: let the engine trim the visible tab too.
@@ -713,12 +823,17 @@ fn main() -> wry::Result<()> {
                     app.layout();
                 }
             }
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                app.save();
-                app.views.clear();
-                *control_flow = ControlFlow::Exit;
-            }
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => app.exit = Some(false),
             _ => {}
+        }
+        if let Some(restart) = app.exit.take() {
+            app.save();
+            app.views.clear();
+            app.host.window.set_visible(false);
+            if restart {
+                relaunch();
+            }
+            *control_flow = ControlFlow::Exit;
         }
     });
 }

@@ -18,6 +18,14 @@ pub struct Settings {
     pub accent: String,
     /// "dark" or "light".
     pub theme: String,
+    /// Use the GPU for page rendering (rasterization, video, canvas, WebGL).
+    pub hardware_acceleration: bool,
+    /// Disk space for cached sites, in MB. Revisited pages load from this
+    /// cache and only re-download what changed on the server.
+    pub cache_size_mb: u64,
+    /// Where the site cache lives. Empty = a `cache` folder next to the
+    /// browser's exe (falls back to the data folder if that isn't writable).
+    pub cache_dir: String,
     /// Shortcuts on the new-tab page: (title, url).
     pub speed_dial: Vec<(String, String)>,
 }
@@ -30,6 +38,9 @@ impl Default for Settings {
             unload_idle_minutes: 30,
             max_loaded_background_tabs: 6,
             accent: "#4fd1c5".into(),
+            hardware_acceleration: true,
+            cache_size_mb: 1024,
+            cache_dir: String::new(),
             theme: "dark".into(),
             speed_dial: vec![
                 ("GitHub".into(), "https://github.com".into()),
