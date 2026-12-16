@@ -12,7 +12,12 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 .tab.on{background:var(--bg);color:var(--fg)}
 .tab.on::after{content:"";position:absolute;left:10px;right:10px;top:0;height:2px;border-radius:2px;background:var(--acc)}
 .tab.pin{flex:0 0 38px;padding:0;justify-content:center}
-.tab.pin .t,.tab.pin .x{display:none}
+.tab.pin .t{display:none}
+/* Pinned tabs show their icon; hovering adds a small close badge in the
+   corner (clicking the icon itself still switches to the tab). */
+.tab.pin .x{display:none;position:absolute;top:1px;right:1px;width:13px;height:13px;font-size:11px;border-radius:4px;background:var(--line);color:var(--fg)}
+.tab.pin:hover .x{display:grid;place-items:center;opacity:1}
+.tab.pin .x:hover{background:#c0392b;color:#fff}
 .tab.off .t,.tab.off .ic{opacity:.45;font-style:italic}
 .tab .t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ic{width:16px;height:16px;flex:0 0 16px;border-radius:4px;display:grid;place-items:center;font-size:10px;font-weight:700;background:var(--line);color:var(--fg);overflow:hidden}
@@ -112,7 +117,7 @@ function renderTabs() {
     if (!el) { el = makeTab(t); tabEls.set(t.id, el); }
     seen.add(t.id);
     el.className = "tab" + (t.id === S.active ? " on" : "") + (t.pinned ? " pin" : "") + (t.unloaded ? " off" : "") + (t.loading ? " load" : "");
-    el.title = tabTitle(t) + (t.unloaded ? "  (unloaded to save memory)" : "");
+    el.title = tabTitle(t) + (t.pinned ? "  (pinned: double-click to unpin)" : "") + (t.unloaded ? "  (unloaded to save memory)" : "");
     el.dataset.index = i;
     const title = tabTitle(t);
     if (el.children[1].textContent !== title) el.children[1].textContent = title;
@@ -152,8 +157,12 @@ function renderTabs() {
     const id = +e.dataTransfer.getData("text/kestrel-tab");
     if (el && id) send({ t: "move", id, to: +el.dataset.index });
   });
-  // Double-click empty strip space: new tab.
-  box.addEventListener("dblclick", (e) => { if (e.target === box) cmd("new_tab"); });
+  // Double-click: empty strip space opens a new tab; a pinned tab unpins.
+  box.addEventListener("dblclick", (e) => {
+    if (e.target === box) return cmd("new_tab");
+    const el = tabOf(e);
+    if (el && el.classList.contains("pin") && !e.target.closest(".x")) send({ t: "pin", id: +el.dataset.id });
+  });
 })();
 
 // ---------- toolbar ----------

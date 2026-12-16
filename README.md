@@ -173,7 +173,7 @@ Shortcuts work wherever focus is: in the bar or inside a page.
 | `Alt+←` / `Alt+→`, mouse back/forward | Back / forward |
 | `Ctrl+R` / `F5` | Reload |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset (per tab) |
-| `Ctrl+Shift+P` | Pin / unpin tab |
+| `Ctrl+Shift+P` | Pin / unpin tab (or double-click a pinned tab; hover it for ×) |
 | `Ctrl+Shift+D` | Duplicate tab |
 | `Ctrl+Shift+U` | Unload all background tabs |
 | `F11` | Fullscreen (hides the bar) |
