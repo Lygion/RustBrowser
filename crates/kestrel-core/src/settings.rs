@@ -26,6 +26,15 @@ pub struct Settings {
     /// Where the site cache lives. Empty = a `cache` folder next to the
     /// browser's exe (falls back to the data folder if that isn't writable).
     pub cache_dir: String,
+    /// Block ads (EasyList) and trackers (EasyPrivacy).
+    pub block_ads: bool,
+    /// Anti-tracking: engine tracking prevention, Global Privacy Control,
+    /// and stripping tracking parameters from links.
+    pub anti_tracking: bool,
+    /// Engine tracking prevention level: "basic", "balanced" or "strict".
+    pub tracking_prevention: String,
+    /// Sites where blocking is turned off (hostnames without `www.`).
+    pub blocking_off_sites: Vec<String>,
     /// Shortcuts on the new-tab page: (title, url).
     pub speed_dial: Vec<(String, String)>,
 }
@@ -41,6 +50,10 @@ impl Default for Settings {
             hardware_acceleration: true,
             cache_size_mb: 1024,
             cache_dir: String::new(),
+            block_ads: true,
+            anti_tracking: true,
+            tracking_prevention: "balanced".into(),
+            blocking_off_sites: Vec::new(),
             theme: "dark".into(),
             speed_dial: vec![
                 ("GitHub".into(), "https://github.com".into()),

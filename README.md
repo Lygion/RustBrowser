@@ -13,7 +13,7 @@ address bar, a quick switcher, and a browser that keeps memory down on its own.
 
 | | |
 |---|---|
-| Release binary | **1.1 MB** (stripped, LTO) |
+| Release binary | **3.8 MB** on Windows, including the ad-blocking engine |
 | Launch to window | **~65 ms** |
 | Unloaded tab | **0 MB** — no web process at all |
 | Restored session | tabs come back unloaded, cost nothing until visited |
@@ -107,6 +107,39 @@ goes there, `Tab` or `→` accepts it and keeps typing, `Esc` drops it,
 `Backspace` removes it. Matching runs locally on each keystroke: no network
 request and nothing you type leaves the browser.
 
+## Ad & tracker blocking (Shield)
+
+Built in, on by default, written in Rust:
+
+* **Engine:** Brave's open-source [adblock-rust](https://github.com/brave/adblock-rust)
+  with **EasyList** (ads) and **EasyPrivacy** (trackers), the same lists
+  uBlock Origin starts from. Lists are fetched from the EasyList project's
+  GitHub on first start and refreshed every 4 days in the background (using
+  the OS's built-in `curl`, so Kestrel carries no HTTP/TLS library).
+* **Cost:** the compiled engine loads from disk in ~6 ms; each request check
+  takes ~3 µs. Blocked requests never reach the network, so pages load faster
+  and use less memory.
+* **Network blocking (Windows):** every request in every tab (scripts,
+  images, frames, XHR/fetch, beacons, websockets) is checked before it leaves.
+  The page itself is never blocked, only what it loads.
+* **Ad boxes:** site-specific and generic cosmetic rules hide the empty slots
+  ads leave behind.
+* **Anti-tracking:** WebView2's tracking prevention (Balanced by default,
+  Strict available), **Global Privacy Control** (`Sec-GPC: 1` header and
+  `navigator.globalPrivacyControl`), and tracking parameters (`utm_*`,
+  `fbclid`, `gclid`, `msclkid`, YouTube/Spotify `si`, ...) stripped from links
+  before they load.
+* **Shield button** in the toolbar shows how many ads and trackers were
+  blocked on the page. Click it to allow ads on that site (remembered); click
+  again to block them again. `Ctrl+K` has: turn blocking off everywhere,
+  anti-tracking on/off, strict tracking prevention, update filter lists now.
+
+Settings: `"block_ads"`, `"anti_tracking"`, `"tracking_prevention"`
+(`basic` / `balanced` / `strict`), `"blocking_off_sites"`.
+
+On macOS/Linux, network blocking is not wired up yet (it needs each engine's
+own content-filter API); cosmetic hiding works there.
+
 ## Run it (other platforms)
 
 Needs Rust 1.85+ (edition 2024).
@@ -174,9 +207,8 @@ anti-bloat goal.
 
 1. **Find in page** on macOS/Linux (Windows already has it) and **downloads** (save-to-folder with a small
    status chip, no download manager window).
-2. **Content blocking** built in, in Rust (e.g. `adblock` crate rules applied
-   via the platform content-filter APIs). Fewer requests is the single biggest
-   speed and memory win on real sites.
+2. **Shield on macOS/Linux** via WKContentRuleList / WebKit content filters,
+   plus scriptlet injection for YouTube-style in-player ads.
 3. **Address bar suggestions** inline (history + open tabs), reusing the
    quick-switcher ranking.
 4. **Engine-level memory hints**: WebView2 `TrySuspend` for background tabs

@@ -32,6 +32,10 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 #url{flex:1;height:30px;padding:0 12px;border-radius:15px;border:1px solid transparent;background:var(--tab);color:var(--fg);font-size:14px;outline:none;user-select:text;-webkit-user-select:text}
 #url:focus{border-color:var(--acc);background:var(--bar)}
 #zoom{color:var(--mut);font-size:12px;padding:0 6px}
+#shield{width:auto;min-width:30px;padding:0 7px;gap:4px;display:flex;align-items:center;color:var(--acc);font-size:12px;font-variant-numeric:tabular-nums}
+#shield svg{width:16px;height:16px}
+#shield.off{color:var(--mut)}
+#shield.off svg{opacity:.5}
 #pal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45)}
 #pal.on{display:block}
 #pbox{width:min(640px,92vw);margin:90px auto 0;background:var(--bar);border:1px solid var(--line);border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.5);overflow:hidden}
@@ -53,6 +57,7 @@ body.fs #bar{display:none}
     <button class="b" id="rel" title="Reload (Ctrl+R)">&#8635;</button>
     <input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
     <span id="zoom"></span>
+    <button class="b" id="shield" title="Shield"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span id="bn"></span></button>
     <button class="b" id="menu" title="Everything (Ctrl+K)">&#8943;</button>
   </div>
 </div>
@@ -141,6 +146,17 @@ $("back").onclick = () => cmd("back");
 $("fwd").onclick = () => cmd("forward");
 $("rel").onclick = () => { const a = S.tabs.find((t) => t.id === S.active); cmd(a && a.loading ? "stop" : "reload"); };
 $("menu").onclick = () => K.openPalette();
+$("shield").onclick = () => cmd(S.shield && S.shield.global ? "shield_site" : "shield_global");
+function renderShield() {
+  const sh = S.shield || {};
+  const on = sh.global && !sh.siteOff;
+  $("shield").classList.toggle("off", !on);
+  $("bn").textContent = on && sh.blocked ? sh.blocked : "";
+  $("shield").title = !sh.global ? "Ad & tracker blocking is off everywhere. Click to turn it on."
+    : sh.siteOff ? `Blocking is off on ${sh.site}. Click to turn it back on.`
+    : `${sh.blocked || 0} ads and trackers blocked on this page.` + (sh.site ? ` Click to allow ads on ${sh.site}.` : "")
+      + (sh.ready ? "" : " (Filter lists are downloading.)");
+}
 
 // ---------- quick switcher (Ctrl+K) ----------
 const COMMANDS = [
@@ -162,8 +178,17 @@ function buildItems() {
   for (const t of S.tabs) if (!q || scoreMatch(q, t.title + " " + t.url))
     items.push({ k: "tab", l: t.title || (t.url === "kestrel://newtab" ? "New Tab" : t.url), u: shownUrl(t.url), run: () => send({ t: "activate", id: t.id }) });
   const gpuLabel = "Hardware acceleration: " + (S.gpu ? "ON, turn off" : "OFF, turn on") + " (restarts)";
-  for (const [l, c, sc] of [...COMMANDS, [gpuLabel, "toggle_gpu", ""]]) if (q && scoreMatch(q, l + " gpu"))
-    items.push({ k: "cmd", l, u: sc, run: () => cmd(c) });
+  const sh = S.shield || {};
+  const shieldCmds = [
+    [gpuLabel + " gpu", "toggle_gpu", ""],
+    ["Ad & tracker blocker: " + (sh.global ? "ON everywhere, turn off" : "OFF, turn on") + " adblock shield", "shield_global", ""],
+    ["Anti-tracking: " + (sh.antiTracking ? "ON, turn off" : "OFF, turn on") + " (restarts) privacy", "anti_tracking", ""],
+    ["Strict tracking prevention: " + (sh.strict ? "ON, back to balanced" : "OFF, turn on") + " (restarts) privacy", "tracking_strict", ""],
+    ["Update ad & tracker filter lists now adblock shield", "update_filters", ""],
+  ];
+  if (sh.site && sh.global) shieldCmds.push([(sh.siteOff ? "Turn blocking back on for " : "Allow ads on ") + sh.site + " adblock shield", "shield_site", ""]);
+  for (const [l, c, sc] of [...COMMANDS, ...shieldCmds]) if (q && scoreMatch(q, l))
+    items.push({ k: "cmd", l: l.replace(/ (gpu|adblock shield|privacy)$/, ""), u: sc, run: () => cmd(c) });
   // Site cache size: "cache 2gb", "cache 512" or pick a preset.
   if (q && "site cache size storage".split(" ").some((w) => w.startsWith(q.split(/\s+/)[0]))) {
     const m = q.match(/^\S+\s+([\d.]+\s*(?:gb|g|mb|m)?)$/);
@@ -223,8 +248,10 @@ window.K = {
     $("rel").innerHTML = a && a.loading ? "&#10005;" : "&#8635;";
     $("rel").title = a && a.loading ? "Stop (Esc)" : "Reload (Ctrl+R)";
     $("zoom").textContent = st.zoom && Math.abs(st.zoom - 1) > 0.01 ? Math.round(st.zoom * 100) + "%" : "";
+    renderShield();
     if ($("pal").classList.contains("on")) buildItems();
   },
+  blocked(n) { if (S.shield) { S.shield.blocked = n; renderShield(); } },
   focusUrl() { url.focus(); url.select(); },
   openPalette() {
     send({ t: "palette", open: true });

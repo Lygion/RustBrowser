@@ -9,7 +9,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod filters;
 mod host;
+mod shield;
 
 use host::Host;
 use kestrel_core::{
@@ -49,6 +51,10 @@ pub enum Ev {
     Tick,
     /// Bytes currently used by the site cache (measured off the main thread).
     CacheUsage(u64),
+    /// Freshly compiled ad/tracker filters (serialized engine).
+    FiltersUpdated(Vec<u8>),
+    /// Shield blocked a request in this tab.
+    Blocked(TabId),
 }
 
 #[derive(Debug)]
@@ -57,6 +63,8 @@ pub enum PageEv {
     Title(String),
     Load { started: bool, url: String },
     NewWindow(String),
+    /// Load this URL instead (tracking parameters removed).
+    Redirect(String),
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -93,6 +101,8 @@ struct App {
     sent_rev: u64,
     /// Set by commands that need the event loop to exit (true = relaunch).
     exit: Option<bool>,
+    shield: shield::SharedShield,
+    last_filter_check: std::time::Instant,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -155,16 +165,25 @@ impl App {
         let (url, zoom) = (tab.url.clone(), tab.zoom);
         let bounds = self.content_rect();
         let newtab = (url == NEWTAB_URL).then(|| self.newtab_html());
-        let bg = bg_color(&self.settings.theme);
+        // Pages are drawn on white like every browser; only the new-tab page
+        // (which paints its own background) uses the theme colour.
+        let bg = if newtab.is_some() { bg_color(&self.settings.theme) } else { (255, 255, 255, 255) };
 
         let (p1, p2, p3, p4) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
+        let init = if self.settings.anti_tracking {
+            format!("{KEYMAP_JS}\n{INJECT_JS}\n{}", shield::GPC_JS)
+        } else {
+            format!("{KEYMAP_JS}\n{INJECT_JS}")
+        };
+        #[cfg(target_os = "windows")]
+        let (nav_shield, p5) = (self.shield.clone(), self.proxy.clone());
         let mut b = WebViewBuilder::new_with_web_context(&mut self.ctx)
             .with_bounds(bounds)
             .with_visible(false)
             .with_background_color(bg)
             .with_devtools(true)
             .with_hotkeys_zoom(false)
-            .with_initialization_script(format!("{KEYMAP_JS}\n{INJECT_JS}"))
+            .with_initialization_script(init)
             .with_ipc_handler(move |r| {
                 let _ = p1.send_event(Ev::Page(id, PageEv::Ipc(r.into_body())));
             })
@@ -180,6 +199,21 @@ impl App {
                 let _ = p4.send_event(Ev::Page(id, PageEv::NewWindow(url)));
                 NewWindowResponse::Deny
             });
+        // Main-frame navigations: remember the page for third-party rules and
+        // strip tracking parameters. (WebView2 reports main-frame only.)
+        #[cfg(target_os = "windows")]
+        {
+            b = b.with_navigation_handler(move |url| {
+                let clean = nav_shield.borrow_mut().on_navigation(id, &url);
+                match clean {
+                    Some(c) => {
+                        let _ = p5.send_event(Ev::Page(id, PageEv::Redirect(c)));
+                        false
+                    }
+                    None => true,
+                }
+            });
+        }
         b = host::platform_builder(b, &self.engine);
         b = match newtab {
             Some(html) => b.with_html(html),
@@ -188,6 +222,16 @@ impl App {
         match self.host.build(b) {
             Ok(v) => {
                 host::tune_tab_webview(&v, &self.engine);
+                let p = self.proxy.clone();
+                shield::install(
+                    &v,
+                    id,
+                    self.shield.clone(),
+                    move |t| {
+                        let _ = p.send_event(Ev::Blocked(t));
+                    },
+                    &self.settings.tracking_prevention,
+                );
                 if (zoom - 1.0).abs() > 0.001 {
                     let _ = v.zoom(zoom);
                 }
@@ -203,6 +247,7 @@ impl App {
     /// Destroy a tab's webview; the tab keeps its URL and title.
     fn unload(&mut self, id: TabId) {
         self.views.remove(&id);
+        self.shield.borrow_mut().forget(id);
         if let Some(t) = self.tabs.get_mut(id) {
             t.unloaded = true;
             t.loading = false;
@@ -252,6 +297,7 @@ impl App {
 
     fn close_tab(&mut self, id: TabId) {
         self.views.remove(&id);
+        self.shield.borrow_mut().forget(id);
         let next = self.tabs.close(id);
         if self.tabs.is_empty() {
             self.new_tab(NEWTAB_URL, false);
@@ -422,10 +468,6 @@ impl App {
                 self.settings.theme = if self.settings.theme == "light" { "dark" } else { "light" }.into();
                 self.engine.dark = self.settings.theme != "light";
                 let _ = self.settings.save(&self.paths.settings);
-                let bg = bg_color(&self.settings.theme);
-                for v in self.views.values() {
-                    let _ = v.set_background_color(bg);
-                }
                 self.render();
             }
             "toggle_gpu" => {
@@ -440,6 +482,45 @@ impl App {
                 self.exit = Some(true);
             }
             "restart" => self.exit = Some(true),
+            "shield_site" => {
+                // Turn blocking off/on for the current site, then reload it.
+                let key = self.tabs.active().and_then(|t| kestrel_core::privacy::site_key(&t.url));
+                if let Some(k) = key {
+                    let list = &mut self.settings.blocking_off_sites;
+                    if let Some(i) = list.iter().position(|s| *s == k) {
+                        list.remove(i);
+                    } else {
+                        list.push(k);
+                    }
+                    self.shield.borrow_mut().off_sites = list.iter().cloned().collect();
+                    let _ = self.settings.save(&self.paths.settings);
+                    if let Some(v) = self.active_view() {
+                        let _ = v.reload();
+                    }
+                    self.render();
+                }
+            }
+            "shield_global" => {
+                self.settings.block_ads = !self.settings.block_ads;
+                self.shield.borrow_mut().block_ads = self.settings.block_ads;
+                let _ = self.settings.save(&self.paths.settings);
+                if let Some(v) = self.active_view() {
+                    let _ = v.reload();
+                }
+                self.render();
+            }
+            "anti_tracking" => {
+                self.settings.anti_tracking = !self.settings.anti_tracking;
+                let _ = self.settings.save(&self.paths.settings);
+                self.exit = Some(true);
+            }
+            "tracking_strict" => {
+                let strict = self.settings.tracking_prevention == "strict";
+                self.settings.tracking_prevention = if strict { "balanced" } else { "strict" }.into();
+                let _ = self.settings.save(&self.paths.settings);
+                self.exit = Some(true);
+            }
+            "update_filters" => self.update_filters(),
             "clear_history" => {
                 self.history.clear();
                 let _ = self.history.save(&self.paths.history);
@@ -482,6 +563,7 @@ impl App {
             "canBack": can_back, "canFwd": can_fwd,
             "theme": self.settings.theme, "accent": self.settings.accent,
             "gpu": self.settings.hardware_acceleration, "cacheMb": self.settings.cache_size_mb,
+            "shield": self.shield_state(),
         });
         let _ = self.chrome.evaluate_script(&format!("K.render({state})"));
     }
@@ -573,6 +655,25 @@ impl App {
                 match m["t"].as_str() {
                     // Only act on shortcuts for the tab the user is looking at.
                     Some("cmd") if self.tabs.active_id() == Some(id) => self.run(m["c"].as_str().unwrap_or("")),
+                    // Class names / ids found on the page: hide generic ad slots.
+                    Some("cosmetic") => {
+                        let list = |k: &str| -> Vec<String> {
+                            m[k].as_array()
+                                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).take(5000).collect())
+                                .unwrap_or_default()
+                        };
+                        let url = self.tabs.get(id).map(|t| t.url.clone()).unwrap_or_default();
+                        let css = {
+                            let s = self.shield.borrow();
+                            if !s.active_for(id) {
+                                return;
+                            }
+                            s.filters.generic_hide_css(&url, &list("classes"), &list("ids"))
+                        };
+                        if let (Some(css), Some(v)) = (css, self.views.get(&id)) {
+                            let _ = v.evaluate_script(&shield::cosmetic_js(&css, "generic"));
+                        }
+                    }
                     // Searches from the built-in new-tab page. Web pages can't
                     // use this to navigate other tabs.
                     Some("go") if self.tabs.get(id).is_some_and(|t| t.url == NEWTAB_URL) => {
@@ -592,7 +693,26 @@ impl App {
                 self.dirty = true;
                 self.render();
             }
+            PageEv::Redirect(url) => {
+                if let Some(v) = self.views.get(&id) {
+                    let _ = v.load_url(&url);
+                }
+            }
             PageEv::Load { started, url } => {
+                if url.starts_with("http") {
+                    // (On Windows the navigation hook already recorded it.)
+                    #[cfg(not(target_os = "windows"))]
+                    if started {
+                        let mut s = self.shield.borrow_mut();
+                        s.page_urls.insert(id, url.clone());
+                        s.blocked.insert(id, 0);
+                    }
+                    self.apply_cosmetics(id, &url);
+                    if !started && self.shield.borrow().active_for(id)
+                        && let Some(v) = self.views.get(&id) {
+                            let _ = v.evaluate_script(shield::COLLECT_JS);
+                        }
+                }
                 let t = self.tabs.get_mut(id).unwrap();
                 t.loading = started;
                 // The new-tab page is inline HTML; keep showing our own URL for it.
@@ -612,6 +732,51 @@ impl App {
                     self.new_tab(&url, true);
                 }
             }
+        }
+    }
+
+    fn shield_state(&self) -> Value {
+        let s = self.shield.borrow();
+        let id = self.tabs.active_id().unwrap_or(0);
+        let url = self.tabs.active().map(|t| t.url.as_str()).unwrap_or("");
+        let site = kestrel_core::privacy::site_key(url).filter(|_| url.starts_with("http"));
+        json!({
+            "global": s.block_ads,
+            "site": site,
+            "siteOff": site.as_ref().is_some_and(|k| s.off_sites.contains(k)),
+            "blocked": s.blocked.get(&id).copied().unwrap_or(0),
+            "ready": s.filters.is_ready(),
+            "antiTracking": s.anti_tracking,
+            "strict": self.settings.tracking_prevention == "strict",
+        })
+    }
+
+    fn update_filters(&mut self) {
+        self.last_filter_check = std::time::Instant::now();
+        let p = self.proxy.clone();
+        filters::update_in_background(move |bytes| {
+            let _ = p.send_event(Ev::FiltersUpdated(bytes));
+        });
+    }
+
+    fn on_blocked(&self, tab: TabId) {
+        if self.chrome_ready && self.tabs.active_id() == Some(tab) {
+            let n = self.shield.borrow().blocked.get(&tab).copied().unwrap_or(0);
+            let _ = self.chrome.evaluate_script(&format!("K.blocked({n})"));
+        }
+    }
+
+    /// Hide the ad boxes this site's rules name.
+    fn apply_cosmetics(&self, id: TabId, url: &str) {
+        let css = {
+            let s = self.shield.borrow();
+            if !s.active_for(id) {
+                return;
+            }
+            s.filters.hide_css(url)
+        };
+        if let (Some(css), Some(v)) = (css, self.views.get(&id)) {
+            let _ = v.evaluate_script(&shield::cosmetic_js(&css, "site"));
         }
     }
 
@@ -636,6 +801,9 @@ impl App {
     }
 
     fn on_tick(&mut self) {
+        if self.last_filter_check.elapsed() > Duration::from_secs(6 * 3600) && filters::needs_update() {
+            self.update_filters();
+        }
         if self.history_rev != self.sent_rev {
             self.send_predictions();
         }
@@ -751,6 +919,7 @@ fn main() -> wry::Result<()> {
     };
     host::tune_ui_webview(&chrome);
 
+    let settings_for_shield = settings.clone();
     let mut app = App {
         host,
         ctx,
@@ -770,7 +939,12 @@ fn main() -> wry::Result<()> {
         history_rev: 0,
         sent_rev: 0,
         exit: None,
+        shield: shield::Shield::new(&settings_for_shield),
+        last_filter_check: std::time::Instant::now(),
     };
+    if filters::needs_update() {
+        app.update_filters();
+    }
 
     // Tabs: URLs from the command line, else last session, else a new tab.
     let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect();
@@ -812,6 +986,11 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::Page(id, ev)) => app.on_page(id, ev),
             Event::UserEvent(Ev::Tick) => app.on_tick(),
             Event::UserEvent(Ev::CacheUsage(b)) => app.on_cache_usage(b),
+            Event::UserEvent(Ev::Blocked(t)) => app.on_blocked(t),
+            Event::UserEvent(Ev::FiltersUpdated(bytes)) => {
+                app.shield.borrow_mut().filters.replace(&bytes);
+                app.render();
+            }
             Event::WindowEvent { event: WindowEvent::Resized(s), .. } => {
                 let l = s.to_logical::<f64>(app.host.window.scale_factor());
                 // Minimized: let the engine trim the visible tab too.

@@ -9,8 +9,14 @@ description = "Kestrel: a fast, lean, keyboard-driven gaming browser"
 kestrel-core = { path = "../kestrel-core" }
 serde.workspace = true
 serde_json.workspace = true
+adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "single-thread"] }
 tao = "0.38"
 wry = { version = "0.58", features = ["devtools"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_System_Com"] }
+windows-core = "0.62"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
