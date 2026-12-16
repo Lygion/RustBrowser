@@ -1,0 +1,207 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+:root{--bg:#0f1115;--bar:#14171d;--tab:#1b1f27;--tabh:#222733;--fg:#e6e8ee;--mut:#8a90a0;--line:#262a33;--acc:#4fd1c5}
+:root.light{--bg:#eceef2;--bar:#f7f8fa;--tab:#e3e6eb;--tabh:#d8dce3;--fg:#16181d;--mut:#5d6370;--line:#d3d7de}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--fg);font:13px system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none;-webkit-user-select:none}
+#bar{position:fixed;inset:0 0 auto 0;height:80px;background:var(--bar);border-bottom:1px solid var(--line)}
+#tabs{display:flex;height:38px;padding:5px 6px 0;gap:3px;overflow:hidden}
+.tab{position:relative;display:flex;align-items:center;gap:7px;flex:1 1 200px;max-width:220px;min-width:34px;padding:0 6px 0 10px;border-radius:8px 8px 0 0;background:var(--tab);color:var(--mut);cursor:default;overflow:hidden}
+.tab:hover{background:var(--tabh)}
+.tab.on{background:var(--bg);color:var(--fg)}
+.tab.on::after{content:"";position:absolute;left:10px;right:10px;top:0;height:2px;border-radius:2px;background:var(--acc)}
+.tab.pin{flex:0 0 38px;padding:0;justify-content:center}
+.tab.pin .t,.tab.pin .x{display:none}
+.tab.off .t,.tab.off .ic{opacity:.45;font-style:italic}
+.tab .t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ic{width:16px;height:16px;flex:0 0 16px;border-radius:4px;display:grid;place-items:center;font-size:10px;font-weight:700;background:var(--line);color:var(--fg);overflow:hidden}
+.ic img{width:16px;height:16px}
+.tab.load .ic{background:none;border:2px solid var(--line);border-top-color:var(--acc);border-radius:50%;animation:spin .7s linear infinite}
+.tab.load .ic *{display:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+.x{width:18px;height:18px;border:0;border-radius:5px;background:none;color:var(--mut);font-size:14px;line-height:1;padding:0;visibility:hidden}
+.tab:hover .x,.tab.on .x{visibility:visible}
+.x:hover{background:var(--line);color:var(--fg)}
+#plus{flex:0 0 30px;border:0;background:none;color:var(--mut);font-size:18px;border-radius:8px}
+#plus:hover{background:var(--tab);color:var(--fg)}
+#tool{display:flex;align-items:center;gap:4px;height:42px;padding:0 8px;background:var(--bg)}
+.b{width:30px;height:30px;border:0;border-radius:8px;background:none;color:var(--fg);font-size:16px;display:grid;place-items:center}
+.b:hover:not(:disabled){background:var(--tab)}
+.b:disabled{opacity:.3}
+#url{flex:1;height:30px;padding:0 12px;border-radius:15px;border:1px solid transparent;background:var(--tab);color:var(--fg);font-size:14px;outline:none;user-select:text;-webkit-user-select:text}
+#url:focus{border-color:var(--acc);background:var(--bar)}
+#zoom{color:var(--mut);font-size:12px;padding:0 6px}
+#pal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45)}
+#pal.on{display:block}
+#pbox{width:min(640px,92vw);margin:90px auto 0;background:var(--bar);border:1px solid var(--line);border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.5);overflow:hidden}
+#pq{width:100%;padding:14px 16px;border:0;border-bottom:1px solid var(--line);background:none;color:var(--fg);font-size:16px;outline:none}
+#pl{max-height:60vh;overflow:auto;padding:6px}
+.it{display:flex;gap:10px;align-items:center;padding:8px 10px;border-radius:8px}
+.it.sel{background:var(--tab)}
+.it .k{flex:0 0 58px;font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--mut)}
+.it .l{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.it .u{color:var(--mut);font-size:11px;max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.fs #bar{display:none}
+</style></head>
+<body>
+<div id="bar">
+  <div id="tabs"></div>
+  <div id="tool">
+    <button class="b" id="back" title="Back (Alt+Left)">&#8592;</button>
+    <button class="b" id="fwd" title="Forward (Alt+Right)">&#8594;</button>
+    <button class="b" id="rel" title="Reload (Ctrl+R)">&#8635;</button>
+    <input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
+    <span id="zoom"></span>
+    <button class="b" id="menu" title="Everything (Ctrl+K)">&#8943;</button>
+  </div>
+</div>
+<div id="pal"><div id="pbox"><input id="pq" placeholder="Switch tab, search history, run a command…" spellcheck="false" autocomplete="off"><div id="pl"></div></div></div>
+<script>
+__KEYMAP__
+const $ = (id) => document.getElementById(id);
+const send = (o) => window.ipc.postMessage(JSON.stringify(o));
+const cmd = (c) => send({ t: "cmd", c });
+let S = { tabs: [], active: null, url: "" };
+
+// ---------- tabs ----------
+function host(u) { try { return new URL(u).host; } catch { return ""; } }
+const iconState = new Map(); // origin -> false when it has no /favicon.ico
+function icon(t) {
+  const d = document.createElement("span"); d.className = "ic";
+  const h = host(t.url);
+  const letter = (t.title || h || "+").trim().charAt(0).toUpperCase();
+  if (h && /^https?:/.test(t.url)) {
+    const origin = new URL(t.url).origin;
+    if (iconState.get(origin) === false) { d.textContent = letter; return d; }
+    const img = new Image(); img.src = origin + "/favicon.ico";
+    img.onerror = () => { iconState.set(origin, false); d.textContent = letter; img.remove(); };
+    d.appendChild(img);
+  } else d.textContent = letter;
+  return d;
+}
+function renderTabs() {
+  const box = $("tabs"); box.textContent = "";
+  S.tabs.forEach((t, i) => {
+    const el = document.createElement("div");
+    el.className = "tab" + (t.id === S.active ? " on" : "") + (t.pinned ? " pin" : "") + (t.unloaded ? " off" : "") + (t.loading ? " load" : "");
+    el.title = (t.title || t.url) + (t.unloaded ? "  (unloaded to save memory)" : "");
+    el.draggable = true;
+    el.appendChild(icon(t));
+    const s = document.createElement("span"); s.className = "t"; s.textContent = t.title || (t.url === "kestrel://newtab" ? "New Tab" : t.url) || "New Tab"; el.appendChild(s);
+    const x = document.createElement("button"); x.className = "x"; x.textContent = "×"; x.title = "Close (Ctrl+W)";
+    x.onclick = (e) => { e.stopPropagation(); send({ t: "close", id: t.id }); };
+    el.appendChild(x);
+    el.onmousedown = (e) => { if (e.button === 0) send({ t: "activate", id: t.id }); };
+    el.onauxclick = (e) => { if (e.button === 1) send({ t: "close", id: t.id }); };
+    el.oncontextmenu = (e) => { e.preventDefault(); send({ t: "pin", id: t.id }); };
+    el.ondragstart = (e) => e.dataTransfer.setData("text/kestrel-tab", String(t.id));
+    el.ondragover = (e) => e.preventDefault();
+    el.ondrop = (e) => { e.preventDefault(); const id = +e.dataTransfer.getData("text/kestrel-tab"); if (id) send({ t: "move", id, to: i }); };
+    box.appendChild(el);
+  });
+  const p = document.createElement("button"); p.id = "plus"; p.textContent = "+"; p.title = "New tab (Ctrl+T)";
+  p.onclick = () => cmd("new_tab"); box.appendChild(p);
+}
+
+// ---------- toolbar ----------
+const url = $("url");
+function shownUrl(u) { return u === "kestrel://newtab" ? "" : u; }
+url.addEventListener("focus", () => setTimeout(() => url.select(), 0));
+url.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); const q = url.value; url.blur(); send({ t: "go", q }); }
+  else if (e.key === "Escape") { url.value = shownUrl(S.url); url.blur(); send({ t: "focus_page" }); }
+});
+$("back").onclick = () => cmd("back");
+$("fwd").onclick = () => cmd("forward");
+$("rel").onclick = () => { const a = S.tabs.find((t) => t.id === S.active); cmd(a && a.loading ? "stop" : "reload"); };
+$("menu").onclick = () => K.openPalette();
+
+// ---------- quick switcher (Ctrl+K) ----------
+const COMMANDS = [
+  ["New tab", "new_tab", "Ctrl+T"], ["Reopen closed tab", "reopen_tab", "Ctrl+Shift+T"],
+  ["Duplicate tab", "duplicate_tab", "Ctrl+Shift+D"], ["Pin / unpin tab", "pin_tab", "Ctrl+Shift+P"],
+  ["Unload background tabs (free memory)", "unload_background", "Ctrl+Shift+U"],
+  ["Toggle light / dark theme", "toggle_theme", ""], ["Toggle fullscreen", "fullscreen", "F11"],
+  ["Developer tools", "devtools", "F12"], ["Clear browsing history", "clear_history", ""],
+  ["Open settings file", "open_settings", ""],
+];
+let items = [], sel = 0, hist = [];
+function scoreMatch(q, s) { s = s.toLowerCase(); return q.split(/\s+/).every((w) => s.includes(w)); }
+function buildItems() {
+  const q = $("pq").value.trim().toLowerCase();
+  items = [];
+  if (q) items.push({ k: "go", l: $("pq").value.trim(), run: () => send({ t: "go", q: $("pq").value }) });
+  for (const t of S.tabs) if (!q || scoreMatch(q, t.title + " " + t.url))
+    items.push({ k: "tab", l: t.title || (t.url === "kestrel://newtab" ? "New Tab" : t.url), u: shownUrl(t.url), run: () => send({ t: "activate", id: t.id }) });
+  for (const [l, c, sc] of COMMANDS) if (q && scoreMatch(q, l))
+    items.push({ k: "cmd", l, u: sc, run: () => cmd(c) });
+  const open = new Set(S.tabs.map((t) => t.url));
+  for (const h of hist) if (!open.has(h.url))
+    items.push({ k: "history", l: h.title || h.url, u: h.url, run: () => send({ t: "go", q: h.url }) });
+  sel = Math.min(sel, Math.max(0, items.length - 1));
+  const pl = $("pl"); pl.textContent = "";
+  items.slice(0, 50).forEach((it, i) => {
+    const d = document.createElement("div"); d.className = "it" + (i === sel ? " sel" : "");
+    d.innerHTML = '<span class="k"></span><span class="l"></span><span class="u"></span>';
+    d.children[0].textContent = it.k; d.children[1].textContent = it.l; d.children[2].textContent = it.u || "";
+    d.onmousedown = (e) => { e.preventDefault(); pick(i); };
+    pl.appendChild(d);
+  });
+  const s = pl.children[sel]; if (s) s.scrollIntoView({ block: "nearest" });
+}
+function pick(i) { const it = items[i]; K.closePalette(); if (it) it.run(); }
+let histTimer;
+$("pq").addEventListener("input", () => {
+  sel = 0; buildItems();
+  clearTimeout(histTimer);
+  histTimer = setTimeout(() => send({ t: "hist", q: $("pq").value }), 60);
+});
+$("pq").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); sel = Math.min(sel + 1, items.length - 1); buildItems(); }
+  else if (e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey)) { e.preventDefault(); sel = Math.max(sel - 1, 0); buildItems(); }
+  else if (e.key === "Enter") { e.preventDefault(); pick(sel); }
+  else if (e.key === "Escape") { e.preventDefault(); K.closePalette(); send({ t: "focus_page" }); }
+});
+$("pal").addEventListener("mousedown", (e) => { if (e.target.id === "pal") { K.closePalette(); send({ t: "focus_page" }); } });
+
+// ---------- global keys inside the chrome ----------
+window.addEventListener("keydown", (e) => {
+  if ($("pal").classList.contains("on") && (e.key === "Escape")) return;
+  if (e.target === url && !(e.ctrlKey || e.metaKey || e.altKey) && !/^F\d+$/.test(e.key)) return;
+  if (e.target === url && (e.ctrlKey || e.metaKey) && ["a","c","v","x","z","y","arrowleft","arrowright","backspace","delete"].includes(e.key.toLowerCase())) return;
+  window.__kestrelKey(e);
+}, true);
+
+// ---------- API called from Rust ----------
+window.K = {
+  render(st) {
+    S = st;
+    document.documentElement.classList.toggle("light", st.theme === "light");
+    document.documentElement.style.setProperty("--acc", st.accent);
+    renderTabs();
+    if (document.activeElement !== url || !document.hasFocus()) url.value = shownUrl(st.url);
+    $("back").disabled = !st.canBack; $("fwd").disabled = !st.canFwd;
+    const a = st.tabs.find((t) => t.id === st.active);
+    $("rel").innerHTML = a && a.loading ? "&#10005;" : "&#8635;";
+    $("rel").title = a && a.loading ? "Stop (Esc)" : "Reload (Ctrl+R)";
+    $("zoom").textContent = st.zoom && Math.abs(st.zoom - 1) > 0.01 ? Math.round(st.zoom * 100) + "%" : "";
+    if ($("pal").classList.contains("on")) buildItems();
+  },
+  focusUrl() { url.focus(); url.select(); },
+  openPalette() {
+    send({ t: "palette", open: true });
+    $("pal").classList.add("on"); $("pq").value = ""; hist = []; sel = 0; buildItems();
+    send({ t: "hist", q: "" });
+    setTimeout(() => $("pq").focus(), 0);
+  },
+  closePalette() { $("pal").classList.remove("on"); send({ t: "palette", open: false }); },
+  hist(list) { hist = list; buildItems(); },
+  fullscreen(on) { document.body.classList.toggle("fs", on); },
+};
+// Never let a dropped link or file navigate the browser UI itself.
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => e.preventDefault());
+document.addEventListener("DOMContentLoaded", () => send({ t: "ready" }));
+</script>
+</body></html>

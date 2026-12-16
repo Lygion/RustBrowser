@@ -1,0 +1,67 @@
+//! User settings, stored as JSON in the data directory.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Search URL, `{}` is replaced with the query.
+    pub search_url: String,
+    /// Reopen last session's tabs on start (they come back unloaded, so this
+    /// costs no memory until you visit them).
+    pub restore_session: bool,
+    /// Unload background tabs idle for this many minutes. 0 = never.
+    pub unload_idle_minutes: u64,
+    /// Keep at most this many background tabs loaded. 0 = no cap.
+    pub max_loaded_background_tabs: usize,
+    /// Accent colour for the UI (CSS colour).
+    pub accent: String,
+    /// "dark" or "light".
+    pub theme: String,
+    /// Shortcuts on the new-tab page: (title, url).
+    pub speed_dial: Vec<(String, String)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            search_url: "https://duckduckgo.com/?q={}".into(),
+            restore_session: true,
+            unload_idle_minutes: 30,
+            max_loaded_background_tabs: 6,
+            accent: "#4fd1c5".into(),
+            theme: "dark".into(),
+            speed_dial: vec![
+                ("GitHub".into(), "https://github.com".into()),
+                ("YouTube".into(), "https://youtube.com".into()),
+                ("Reddit".into(), "https://reddit.com".into()),
+                ("Wikipedia".into(), "https://wikipedia.org".into()),
+            ],
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(path: &std::path::Path) -> Self {
+        std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        crate::write_atomic(path, &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_json_fills_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(s.theme, "light");
+        assert_eq!(s.unload_idle_minutes, 30);
+    }
+}

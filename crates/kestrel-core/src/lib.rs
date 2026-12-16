@@ -1,0 +1,48 @@
+//! Kestrel core: platform-independent browser logic.
+//!
+//! Everything in this crate is plain Rust with no GUI or webview dependency,
+//! so it is fast to compile and fully unit-testable. The `kestrel` binary
+//! crate wires it to the window and the webviews.
+
+pub mod history;
+pub mod memory;
+pub mod omnibox;
+pub mod settings;
+pub mod tabs;
+
+pub use history::History;
+pub use memory::unload_candidates;
+pub use omnibox::resolve_input;
+pub use settings::Settings;
+pub use tabs::{Tab, TabId, TabManager};
+
+/// Internal URL used for the built-in new-tab page.
+pub const NEWTAB_URL: &str = "kestrel://newtab";
+
+/// Milliseconds since the Unix epoch. Core takes timestamps as arguments
+/// so the logic can be driven by a fake clock in tests.
+pub fn now_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Directory where Kestrel keeps settings, session, history and the web profile.
+pub fn data_dir() -> std::path::PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("kestrel")
+}
+
+/// Write `contents` to `path` atomically (write temp file, then rename),
+/// so a crash mid-write never leaves a corrupt settings or session file.
+pub fn write_atomic(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, contents)?;
+    std::fs::rename(tmp, path)
+}

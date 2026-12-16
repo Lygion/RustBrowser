@@ -1,0 +1,144 @@
+# Kestrel
+
+A fast, lean, keyboard-driven desktop browser written in Rust.
+
+Kestrel is built around three priorities: **performance, low memory use, and
+speed of use**. It is deliberately anti-bloat: no sidebar of messengers, no
+news feed, no built-in VPN, no resource "limiter" dashboards. Just tabs, an
+address bar, a quick switcher, and a browser that keeps memory down on its own.
+
+![Kestrel new tab page](docs/screenshot.png)
+
+## Numbers (Linux, measured on a headless test display)
+
+| | |
+|---|---|
+| Release binary | **1.1 MB** (stripped, LTO) |
+| Launch to window | **~65 ms** |
+| Unloaded tab | **0 MB** — no web process at all |
+| Restored session | tabs come back unloaded, cost nothing until visited |
+
+## Architecture, and why
+
+```
+┌──────────── tao window (native) ─────────────┐
+│  UI webview: tab strip, address bar, Ctrl+K  │  ~20 KB of HTML/JS, no framework
+├──────────────────────────────────────────────┤
+│  one webview per *loaded* tab (wry)          │  system engine:
+│  unloaded tabs = just { url, title } in Rust │  WebView2 / WKWebView / WebKitGTK
+└──────────────────────────────────────────────┘
+```
+
+* **System webview through [wry](https://github.com/tauri-apps/wry), not a
+  bundled engine.** Shipping Chromium (CEF) means a 150 MB+ download and a
+  second copy of an engine in memory. Using the OS engine (WebView2 on Windows,
+  WKWebView on macOS, WebKitGTK on Linux) keeps the binary at ~1 MB, shares
+  engine code pages with the OS, and gets security patches from OS updates.
+  Servo was considered; it is not yet compatible enough for everyday sites.
+* **Native Rust shell, tiny HTML UI.** Window, tab model, session, history and
+  memory policy are all Rust. The tab bar is a single small HTML page with no
+  framework, rendered without GPU compositing on Linux to keep its process small.
+* **Memory is managed by unloading, not by throttling.** The most effective
+  memory saving is to not keep pages alive that you aren't looking at. Kestrel
+  destroys the webview of background tabs that have been idle (default 30 min)
+  and keeps at most 6 background tabs loaded (least recently used go first).
+  Pinned tabs and the active tab are never unloaded. An unloaded tab keeps its
+  URL and title (shown dimmed/italic) and reloads when you click it.
+  `Ctrl+Shift+U` unloads every background tab immediately.
+* **Platform logic is separate.** `kestrel-core` (tabs, address-bar parsing,
+  history ranking, memory policy, settings) has no GUI dependency and is fully
+  unit-tested.
+
+```
+crates/
+  kestrel-core/   pure logic + tests
+  kestrel/        the app: window, webviews, UI (ui/*.html, ui/*.js)
+```
+
+## Run it
+
+Needs Rust 1.85+ (edition 2024).
+
+* **Windows 10/11:** WebView2 runtime is preinstalled on current Windows.
+* **macOS:** nothing extra.
+* **Linux:** `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev`
+  (Fedora: `webkit2gtk4.1-devel gtk3-devel`).
+
+```sh
+cargo run --release              # opens your last session or a new tab
+cargo run --release -- github.com   # open URLs or searches directly
+cargo test                       # core unit tests
+```
+
+Linux note: on some NVIDIA setups WebKitGTK shows blank pages; run with
+`WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+
+## Keyboard (Cmd instead of Ctrl on macOS)
+
+Shortcuts work wherever focus is: in the bar or inside a page.
+
+| Keys | Action |
+|---|---|
+| `Ctrl+K` | Quick switcher: open tabs, history, commands, or type a URL/search |
+| `Ctrl+L` / `Alt+D` / `F6` | Address bar |
+| `Ctrl+T` / `Ctrl+W` | New tab / close tab |
+| `Ctrl+Shift+T` | Reopen closed tab (last 25) |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
+| `Ctrl+1`…`8`, `Ctrl+9` | Go to tab N / last tab |
+| `Alt+←` / `Alt+→`, mouse back/forward | Back / forward |
+| `Ctrl+R` / `F5` | Reload |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset (per tab) |
+| `Ctrl+Shift+P` | Pin / unpin tab (also: right-click a tab) |
+| `Ctrl+Shift+D` | Duplicate tab |
+| `Ctrl+Shift+U` | Unload all background tabs |
+| `F11` | Fullscreen (hides the bar) |
+| `F12` | Developer tools |
+
+Mouse: middle-click closes a tab, drag tabs to reorder.
+
+## Settings
+
+`Ctrl+K` → "Open settings file". Stored as JSON in your data directory
+(`~/.local/share/kestrel`, `%APPDATA%\kestrel`, `~/Library/Application Support/kestrel`):
+
+```json
+{
+  "search_url": "https://duckduckgo.com/?q={}",
+  "restore_session": true,
+  "unload_idle_minutes": 30,
+  "max_loaded_background_tabs": 6,
+  "accent": "#4fd1c5",
+  "theme": "dark",
+  "speed_dial": [["GitHub", "https://github.com"]]
+}
+```
+
+Set `unload_idle_minutes` or `max_loaded_background_tabs` to `0` to disable that rule.
+
+## Roadmap
+
+Kept in priority order, and each item has to earn its place against the
+anti-bloat goal.
+
+1. **Find in page** (`Ctrl+F`) and **downloads** (save-to-folder with a small
+   status chip, no download manager window).
+2. **Content blocking** built in, in Rust (e.g. `adblock` crate rules applied
+   via the platform content-filter APIs). Fewer requests is the single biggest
+   speed and memory win on real sites.
+3. **Address bar suggestions** inline (history + open tabs), reusing the
+   quick-switcher ranking.
+4. **Engine-level memory hints**: WebView2 `MemoryUsageTargetLevel=Low` and
+   `TrySuspend` for background tabs on Windows; WebKit memory-pressure settings
+   on Linux/macOS; per-tab memory readout in the tab tooltip.
+5. **Private windows** (`Ctrl+Shift+N`, incognito context) and multiple windows.
+6. **Tab hibernation snapshots**: keep scroll position and form state when a
+   tab is unloaded.
+7. **Settings page** (`kestrel://settings`) instead of the JSON file; keybinding
+   remapping.
+8. Packaged releases: signed MSI/MSIX, DMG, AppImage/Flatpak; auto-update.
+9. Long term: evaluate Servo as an optional engine once it handles everyday
+   sites, for a pure-Rust stack.
+
+## License
+
+MIT OR Apache-2.0

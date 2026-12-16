@@ -1,0 +1,714 @@
+//! Kestrel: a fast, lean, keyboard-driven browser.
+//!
+//! Architecture: one native window (tao), one small webview for the browser
+//! UI (tab strip, address bar, quick switcher) and one webview per *loaded*
+//! tab, all rendered by the operating system's own engine through wry
+//! (WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux). Kestrel
+//! ships no engine of its own, so the binary is a few MB and the engine is
+//! shared with, and kept patched by, the OS.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod host;
+
+use host::Host;
+use kestrel_core::{
+    History, NEWTAB_URL, Settings, Tab, TabId, TabManager, now_ms, resolve_input, unload_candidates,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Duration;
+use tao::{
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::{Fullscreen, WindowBuilder},
+};
+use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
+
+/// Height of the browser bar (tab strip + toolbar), in logical pixels.
+const BAR_H: f64 = 80.0;
+/// How often the background memory check runs.
+const TICK: Duration = Duration::from_secs(20);
+const ZOOM_STEPS: [f64; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+
+const KEYMAP_JS: &str = include_str!("../ui/keymap.js");
+const INJECT_JS: &str = include_str!("../ui/inject.js");
+const CHROME_HTML: &str = include_str!("../ui/chrome.html");
+const NEWTAB_HTML: &str = include_str!("../ui/newtab.html");
+
+/// Events delivered to the main thread.
+#[derive(Debug)]
+pub enum Ev {
+    /// JSON message from the browser UI webview.
+    Chrome(String),
+    /// Something happened in a tab's webview.
+    Page(TabId, PageEv),
+    /// Periodic housekeeping (unload idle tabs, persist state).
+    Tick,
+}
+
+#[derive(Debug)]
+pub enum PageEv {
+    Ipc(String),
+    Title(String),
+    Load { started: bool, url: String },
+    NewWindow(String),
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Session {
+    tabs: Vec<Tab>,
+    active: usize,
+}
+
+struct Paths {
+    settings: PathBuf,
+    session: PathBuf,
+    history: PathBuf,
+}
+
+struct App {
+    host: Host,
+    ctx: WebContext,
+    proxy: EventLoopProxy<Ev>,
+    chrome: WebView,
+    chrome_ready: bool,
+    views: HashMap<TabId, WebView>,
+    tabs: TabManager,
+    history: History,
+    settings: Settings,
+    paths: Paths,
+    /// Window size in logical pixels.
+    size: (f64, f64),
+    palette_open: bool,
+    fullscreen: bool,
+    dirty: bool,
+}
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+    Rect {
+        position: wry::dpi::LogicalPosition::new(x, y).into(),
+        size: wry::dpi::LogicalSize::new(w.max(1.0), h.max(1.0)).into(),
+    }
+}
+
+fn bg_color(theme: &str) -> (u8, u8, u8, u8) {
+    if theme == "light" { (245, 246, 248, 255) } else { (15, 17, 21, 255) }
+}
+
+impl App {
+    // ---------------------------------------------------------------- layout
+
+    fn content_rect(&self) -> Rect {
+        let (w, h) = self.size;
+        if self.fullscreen { rect(0.0, 0.0, w, h) } else { rect(0.0, BAR_H, w, h - BAR_H) }
+    }
+
+    fn layout(&self) {
+        let (w, h) = self.size;
+        let chrome_h = if self.palette_open { h } else { BAR_H };
+        let _ = self.chrome.set_bounds(rect(0.0, 0.0, w, chrome_h));
+        let _ = self.chrome.set_visible(self.palette_open || !self.fullscreen);
+        if let Some(v) = self.active_view() {
+            let _ = v.set_bounds(self.content_rect());
+            // The quick switcher is drawn by the UI webview, which sits under
+            // the page webview, so the page is hidden while it is open.
+            let _ = v.set_visible(!self.palette_open);
+        }
+    }
+
+    fn active_view(&self) -> Option<&WebView> {
+        self.tabs.active_id().and_then(|id| self.views.get(&id))
+    }
+
+    // ------------------------------------------------------------ webviews
+
+    fn newtab_html(&self) -> String {
+        let accent: String = self
+            .settings
+            .accent
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || "#(),.% ".contains(*c))
+            .collect();
+        let cfg = json!({ "theme": self.settings.theme, "dial": self.settings.speed_dial });
+        // `</` can't appear inside the inline script.
+        let cfg = cfg.to_string().replace("</", "<\\/");
+        NEWTAB_HTML.replace("__ACCENT__", &accent).replace("__CONFIG__", &cfg)
+    }
+
+    /// Create the webview for a tab (it is hidden until activated).
+    fn load_view(&mut self, id: TabId) {
+        if self.views.contains_key(&id) {
+            return;
+        }
+        let Some(tab) = self.tabs.get(id) else { return };
+        let (url, zoom) = (tab.url.clone(), tab.zoom);
+        let bounds = self.content_rect();
+        let newtab = (url == NEWTAB_URL).then(|| self.newtab_html());
+        let bg = bg_color(&self.settings.theme);
+
+        let (p1, p2, p3, p4) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
+        let mut b = WebViewBuilder::new_with_web_context(&mut self.ctx)
+            .with_bounds(bounds)
+            .with_visible(false)
+            .with_background_color(bg)
+            .with_devtools(true)
+            .with_hotkeys_zoom(false)
+            .with_initialization_script(format!("{KEYMAP_JS}\n{INJECT_JS}"))
+            .with_ipc_handler(move |r| {
+                let _ = p1.send_event(Ev::Page(id, PageEv::Ipc(r.into_body())));
+            })
+            .with_document_title_changed_handler(move |t| {
+                let _ = p2.send_event(Ev::Page(id, PageEv::Title(t)));
+            })
+            .with_on_page_load_handler(move |e, url| {
+                let started = matches!(e, PageLoadEvent::Started);
+                let _ = p3.send_event(Ev::Page(id, PageEv::Load { started, url }));
+            })
+            .with_new_window_req_handler(move |url, _| {
+                // Popups and target=_blank links open as tabs, never windows.
+                let _ = p4.send_event(Ev::Page(id, PageEv::NewWindow(url)));
+                NewWindowResponse::Deny
+            });
+        b = match newtab {
+            Some(html) => b.with_html(html),
+            None => b.with_url(url),
+        };
+        match self.host.build(b) {
+            Ok(v) => {
+                if (zoom - 1.0).abs() > 0.001 {
+                    let _ = v.zoom(zoom);
+                }
+                self.views.insert(id, v);
+                if let Some(t) = self.tabs.get_mut(id) {
+                    t.unloaded = false;
+                }
+            }
+            Err(e) => eprintln!("kestrel: could not create webview: {e}"),
+        }
+    }
+
+    /// Destroy a tab's webview; the tab keeps its URL and title.
+    fn unload(&mut self, id: TabId) {
+        self.views.remove(&id);
+        if let Some(t) = self.tabs.get_mut(id) {
+            t.unloaded = true;
+            t.loading = false;
+        }
+    }
+
+    fn enforce_memory_policy(&mut self) {
+        let idle_ms = self.settings.unload_idle_minutes * 60_000;
+        let ids = unload_candidates(&self.tabs, now_ms(), idle_ms, self.settings.max_loaded_background_tabs);
+        for id in &ids {
+            self.unload(*id);
+        }
+        if !ids.is_empty() {
+            self.render();
+        }
+    }
+
+    // ------------------------------------------------------------------ tabs
+
+    fn activate(&mut self, id: TabId) {
+        if self.tabs.get(id).is_none() {
+            return;
+        }
+        if let Some(v) = self.active_view()
+            && self.tabs.active_id() != Some(id) {
+                let _ = v.set_visible(false);
+            }
+        self.tabs.activate(id, now_ms());
+        self.load_view(id);
+        if let Some(v) = self.views.get(&id) {
+            let _ = v.set_bounds(self.content_rect());
+            let _ = v.set_visible(!self.palette_open);
+            let _ = v.focus();
+        }
+        self.enforce_memory_policy();
+        self.dirty = true;
+        self.render();
+    }
+
+    fn new_tab(&mut self, url: &str, after_active: bool) -> TabId {
+        let id = self.tabs.open(url, after_active, now_ms());
+        self.activate(id);
+        id
+    }
+
+    fn close_tab(&mut self, id: TabId) {
+        self.views.remove(&id);
+        let next = self.tabs.close(id);
+        if self.tabs.is_empty() {
+            self.new_tab(NEWTAB_URL, false);
+            return;
+        }
+        if let Some(n) = next {
+            self.activate(n);
+        }
+        self.dirty = true;
+        self.render();
+    }
+
+    fn navigate(&mut self, id: TabId, input: &str) {
+        let url = resolve_input(input, &self.settings.search_url);
+        let html = (url == NEWTAB_URL).then(|| self.newtab_html());
+        if let Some(t) = self.tabs.get_mut(id) {
+            t.url = url.clone();
+            if html.is_some() {
+                t.title = String::new();
+            }
+        }
+        match self.views.get(&id) {
+            Some(v) => {
+                let _ = match &html {
+                    Some(h) => v.load_html(h),
+                    None => v.load_url(&url),
+                };
+                let _ = v.focus();
+            }
+            None => self.activate(id),
+        }
+        self.dirty = true;
+        self.render();
+    }
+
+    // -------------------------------------------------------------- commands
+
+    fn run(&mut self, cmd: &str) {
+        let active = self.tabs.active_id();
+        match cmd {
+            "new_tab" => {
+                self.new_tab(NEWTAB_URL, false);
+            }
+            "close_tab" => {
+                if let Some(id) = active {
+                    self.close_tab(id)
+                }
+            }
+            "reopen_tab" => {
+                if let Some(t) = self.tabs.take_closed() {
+                    let id = self.tabs.open(&t.url, true, now_ms());
+                    if let Some(n) = self.tabs.get_mut(id) {
+                        n.title = t.title;
+                        n.zoom = t.zoom;
+                    }
+                    self.activate(id);
+                }
+            }
+            "duplicate_tab" => {
+                if let Some(url) = self.tabs.active().map(|t| t.url.clone()) {
+                    self.new_tab(&url, true);
+                }
+            }
+            "next_tab" | "prev_tab" => {
+                if let Some(id) = self.tabs.cycle(if cmd == "next_tab" { 1 } else { -1 }) {
+                    self.activate(id)
+                }
+            }
+            "tab_last" => {
+                if let Some(id) = self.tabs.nth(usize::MAX) {
+                    self.activate(id)
+                }
+            }
+            c if c.starts_with("tab_") => {
+                if let Some(id) = c[4..].parse::<usize>().ok().and_then(|n| self.tabs.nth(n.saturating_sub(1))) {
+                    self.activate(id)
+                }
+            }
+            "focus_url" => {
+                let _ = self.chrome.focus();
+                let _ = self.chrome.evaluate_script("K.focusUrl()");
+            }
+            "palette" => {
+                let _ = self.chrome.focus();
+                let _ = self.chrome.evaluate_script("K.openPalette()");
+            }
+            "reload" | "hard_reload" => {
+                match self.active_view() {
+                    Some(v) => {
+                        let _ = v.reload();
+                    }
+                    None => {
+                        if let Some(id) = active {
+                            self.activate(id)
+                        }
+                    }
+                }
+            }
+            "stop" => {
+                if let Some(v) = self.active_view() {
+                    let _ = v.evaluate_script("window.stop()");
+                }
+            }
+            "back" => {
+                if let Some(v) = self.active_view() {
+                    let _ = v.go_back();
+                }
+            }
+            "forward" => {
+                if let Some(v) = self.active_view() {
+                    let _ = v.go_forward();
+                }
+            }
+            "home" => {
+                if let Some(id) = active {
+                    self.navigate(id, NEWTAB_URL)
+                }
+            }
+            "zoom_in" | "zoom_out" | "zoom_reset" => {
+                if let Some(id) = active {
+                    let cur = self.tabs.get(id).map(|t| t.zoom).unwrap_or(1.0);
+                    let z = match cmd {
+                        "zoom_in" => ZOOM_STEPS.iter().copied().find(|s| *s > cur + 0.001).unwrap_or(cur),
+                        "zoom_out" => ZOOM_STEPS.iter().rev().copied().find(|s| *s < cur - 0.001).unwrap_or(cur),
+                        _ => 1.0,
+                    };
+                    if let Some(t) = self.tabs.get_mut(id) {
+                        t.zoom = z;
+                    }
+                    if let Some(v) = self.views.get(&id) {
+                        let _ = v.zoom(z);
+                    }
+                    self.render();
+                }
+            }
+            "devtools" => {
+                if let Some(v) = self.active_view() {
+                    v.open_devtools();
+                }
+            }
+            "fullscreen" => {
+                self.fullscreen = !self.fullscreen;
+                self.host.window.set_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
+                let _ = self.chrome.evaluate_script(&format!("K.fullscreen({})", self.fullscreen));
+                self.layout();
+            }
+            "pin_tab" => {
+                if let Some(id) = active {
+                    self.tabs.toggle_pin(id);
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            "unload_background" => {
+                let ids: Vec<_> = self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .filter(|t| Some(t.id) != active && !t.unloaded)
+                    .map(|t| t.id)
+                    .collect();
+                for id in ids {
+                    self.unload(id);
+                }
+                self.render();
+            }
+            "toggle_theme" => {
+                self.settings.theme = if self.settings.theme == "light" { "dark" } else { "light" }.into();
+                let _ = self.settings.save(&self.paths.settings);
+                let bg = bg_color(&self.settings.theme);
+                for v in self.views.values() {
+                    let _ = v.set_background_color(bg);
+                }
+                self.render();
+            }
+            "clear_history" => {
+                self.history.clear();
+                let _ = self.history.save(&self.paths.history);
+            }
+            "open_settings" => {
+                if !self.paths.settings.exists() {
+                    let _ = self.settings.save(&self.paths.settings);
+                }
+                open_with_os(&self.paths.settings);
+            }
+            other => eprintln!("kestrel: unknown command {other}"),
+        }
+    }
+
+    // ------------------------------------------------------------ UI bridge
+
+    fn render(&self) {
+        if !self.chrome_ready {
+            return;
+        }
+        let active = self.tabs.active();
+        let (can_back, can_fwd) = self
+            .active_view()
+            .map(|v| (v.can_go_back().unwrap_or(false), v.can_go_forward().unwrap_or(false)))
+            .unwrap_or((false, false));
+        let tabs: Vec<Value> = self
+            .tabs
+            .tabs()
+            .iter()
+            .map(|t| {
+                json!({ "id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned,
+                        "unloaded": t.unloaded, "loading": t.loading })
+            })
+            .collect();
+        let state = json!({
+            "tabs": tabs,
+            "active": self.tabs.active_id(),
+            "url": active.map(|t| t.url.as_str()).unwrap_or(""),
+            "zoom": active.map(|t| t.zoom).unwrap_or(1.0),
+            "canBack": can_back, "canFwd": can_fwd,
+            "theme": self.settings.theme, "accent": self.settings.accent,
+        });
+        let _ = self.chrome.evaluate_script(&format!("K.render({state})"));
+    }
+
+    fn on_chrome(&mut self, msg: &str) {
+        let Ok(m) = serde_json::from_str::<Value>(msg) else { return };
+        let id = m["id"].as_u64();
+        match m["t"].as_str().unwrap_or("") {
+            "ready" => {
+                self.chrome_ready = true;
+                self.render();
+            }
+            "cmd" => self.run(m["c"].as_str().unwrap_or("")),
+            "go" => {
+                if let Some(a) = self.tabs.active_id() {
+                    self.navigate(a, m["q"].as_str().unwrap_or(""));
+                }
+            }
+            "activate" => {
+                if let Some(id) = id {
+                    self.activate(id)
+                }
+            }
+            "close" => {
+                if let Some(id) = id {
+                    self.close_tab(id)
+                }
+            }
+            "pin" => {
+                if let Some(id) = id {
+                    self.tabs.toggle_pin(id);
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            "move" => {
+                if let (Some(id), Some(to)) = (id, m["to"].as_u64()) {
+                    self.tabs.move_to(id, to as usize);
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            "palette" => {
+                self.palette_open = m["open"].as_bool().unwrap_or(false);
+                self.layout();
+            }
+            "hist" => {
+                let q = m["q"].as_str().unwrap_or("");
+                let hits: Vec<Value> = self
+                    .history
+                    .search(q, 20, now_ms())
+                    .into_iter()
+                    .map(|e| json!({ "url": e.url, "title": e.title }))
+                    .collect();
+                let _ = self.chrome.evaluate_script(&format!("K.hist({})", Value::Array(hits)));
+            }
+            "focus_page" => {
+                if let Some(v) = self.active_view() {
+                    let _ = v.focus();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_page(&mut self, id: TabId, ev: PageEv) {
+        if self.tabs.get(id).is_none() {
+            return;
+        }
+        match ev {
+            PageEv::Ipc(body) => {
+                let Ok(m) = serde_json::from_str::<Value>(&body) else { return };
+                match m["t"].as_str() {
+                    // Only act on shortcuts for the tab the user is looking at.
+                    Some("cmd") if self.tabs.active_id() == Some(id) => self.run(m["c"].as_str().unwrap_or("")),
+                    // Searches from the built-in new-tab page. Web pages can't
+                    // use this to navigate other tabs.
+                    Some("go") if self.tabs.get(id).is_some_and(|t| t.url == NEWTAB_URL) => {
+                        self.navigate(id, m["q"].as_str().unwrap_or(""))
+                    }
+                    _ => {}
+                }
+            }
+            PageEv::Title(title) => {
+                let t = self.tabs.get_mut(id).unwrap();
+                if t.url == NEWTAB_URL {
+                    return;
+                }
+                t.title = title.clone();
+                let url = t.url.clone();
+                self.history.set_title(&url, &title);
+                self.dirty = true;
+                self.render();
+            }
+            PageEv::Load { started, url } => {
+                let t = self.tabs.get_mut(id).unwrap();
+                t.loading = started;
+                // The new-tab page is inline HTML; keep showing our own URL for it.
+                let internal = url.is_empty() || url.starts_with("about:") || url.starts_with("data:");
+                if !(internal && t.url == NEWTAB_URL) {
+                    t.url = url.clone();
+                }
+                if !started && !internal {
+                    self.history.visit(&url, now_ms());
+                }
+                self.dirty = true;
+                self.render();
+            }
+            PageEv::NewWindow(url) => {
+                if !url.is_empty() && !url.starts_with("javascript:") {
+                    self.new_tab(&url, true);
+                }
+            }
+        }
+    }
+
+    fn on_tick(&mut self) {
+        self.enforce_memory_policy();
+        if self.dirty {
+            self.save();
+        }
+    }
+
+    fn save(&mut self) {
+        self.dirty = false;
+        let active = self
+            .tabs
+            .session()
+            .iter()
+            .position(|t| Some(t.id) == self.tabs.active_id())
+            .unwrap_or(0);
+        let s = Session { tabs: self.tabs.session(), active };
+        if let Ok(bytes) = serde_json::to_vec(&s) {
+            let _ = kestrel_core::write_atomic(&self.paths.session, &bytes);
+        }
+        let _ = self.history.save(&self.paths.history);
+    }
+}
+
+fn open_with_os(path: &std::path::Path) {
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("cmd").arg("/C").arg("start").arg("").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(path).spawn();
+    if let Err(e) = r {
+        eprintln!("kestrel: could not open {}: {e}", path.display());
+    }
+}
+
+fn main() -> wry::Result<()> {
+    let dir = kestrel_core::data_dir();
+    let paths = Paths {
+        settings: dir.join("settings.json"),
+        session: dir.join("session.json"),
+        history: dir.join("history.json"),
+    };
+    let settings = Settings::load(&paths.settings);
+    let history = History::load(&paths.history);
+
+    host::init()?;
+    let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let window = WindowBuilder::new()
+        .with_title("Kestrel")
+        .with_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0))
+        .with_min_inner_size(tao::dpi::LogicalSize::new(480.0, 300.0))
+        .build(&event_loop)
+        .expect("failed to create window");
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let host = Host::new(window);
+    let mut ctx = WebContext::new(Some(dir.join("web")));
+
+    let p = proxy.clone();
+    let chrome_builder = WebViewBuilder::new_with_web_context(&mut ctx)
+        .with_html(CHROME_HTML.replace("__KEYMAP__", KEYMAP_JS))
+        .with_bounds(rect(0.0, 0.0, size.width, BAR_H))
+        .with_background_color(bg_color(&settings.theme))
+        .with_hotkeys_zoom(false)
+        .with_ipc_handler(move |r| {
+            let _ = p.send_event(Ev::Chrome(r.into_body()));
+        });
+    let chrome = host.build(chrome_builder)?;
+    host::tune_ui_webview(&chrome);
+
+    let mut app = App {
+        host,
+        ctx,
+        proxy: proxy.clone(),
+        chrome,
+        chrome_ready: false,
+        views: HashMap::new(),
+        tabs: TabManager::new(),
+        history,
+        settings,
+        paths,
+        size: (size.width, size.height),
+        palette_open: false,
+        fullscreen: false,
+        dirty: false,
+    };
+
+    // Tabs: URLs from the command line, else last session, else a new tab.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut first = None;
+    if args.is_empty() && app.settings.restore_session {
+        let saved: Session = std::fs::read(&app.paths.session)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let n = saved.tabs.len();
+        app.tabs.restore(saved.tabs, now_ms());
+        first = app.tabs.nth(saved.active.min(n.saturating_sub(1)));
+    }
+    for a in &args {
+        let url = resolve_input(a, &app.settings.search_url);
+        first = Some(app.tabs.open(&url, false, now_ms()));
+    }
+    match first {
+        Some(id) => app.activate(id),
+        None => {
+            app.new_tab(NEWTAB_URL, false);
+        }
+    }
+
+    // Housekeeping timer. Sleeps between ticks; costs nothing while idle.
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(TICK);
+            if proxy.send_event(Ev::Tick).is_err() {
+                break;
+            }
+        }
+    });
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::UserEvent(Ev::Chrome(m)) => app.on_chrome(&m),
+            Event::UserEvent(Ev::Page(id, ev)) => app.on_page(id, ev),
+            Event::UserEvent(Ev::Tick) => app.on_tick(),
+            Event::WindowEvent { event: WindowEvent::Resized(s), .. } => {
+                let l = s.to_logical::<f64>(app.host.window.scale_factor());
+                app.size = (l.width, l.height);
+                app.layout();
+            }
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                app.save();
+                app.views.clear();
+                *control_flow = ControlFlow::Exit;
+            }
+            _ => {}
+        }
+    });
+}

@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>New Tab</title>
+<style>
+:root{--bg:#0f1115;--fg:#e6e8ee;--mut:#8a90a0;--card:#181b22;--line:#262a33;--acc:__ACCENT__}
+:root.light{--bg:#f5f6f8;--fg:#16181d;--mut:#5d6370;--card:#fff;--line:#dfe2e8}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:15px system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:640px;margin:0 auto;padding-top:18vh;text-align:center}
+.logo{font-weight:800;letter-spacing:.3em;font-size:13px;color:var(--acc);margin-bottom:22px}
+form input{width:100%;padding:14px 18px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:17px;outline:none}
+form input:focus{border-color:var(--acc)}
+.dial{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin-top:28px}
+.dial a{display:block;padding:14px 10px;border-radius:10px;background:var(--card);border:1px solid var(--line);color:var(--fg);text-decoration:none;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dial a:hover,.dial a:focus{border-color:var(--acc);outline:none}
+.dial a small{display:block;color:var(--mut);font-size:11px;margin-top:4px}
+.hint{margin-top:28px;color:var(--mut);font-size:12px}
+kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;font:11px ui-monospace,monospace}
+</style></head>
+<body><main>
+<div class="logo">KESTREL</div>
+<form id="f"><input id="q" placeholder="Search or enter address" autofocus autocomplete="off"></form>
+<div class="dial" id="dial"></div>
+<div class="hint"><kbd>Ctrl K</kbd> switch anything &nbsp; <kbd>Ctrl L</kbd> address &nbsp; <kbd>Ctrl Shift T</kbd> reopen tab</div>
+</main>
+<script>
+const CFG = __CONFIG__;
+if (CFG.theme === "light") document.documentElement.classList.add("light");
+const dial = document.getElementById("dial");
+for (const [title, url] of CFG.dial) {
+  const a = document.createElement("a");
+  a.href = url; a.textContent = title;
+  const s = document.createElement("small"); s.textContent = url.replace(/^https?:\/\//, "");
+  a.appendChild(s); dial.appendChild(a);
+}
+document.getElementById("f").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = document.getElementById("q").value;
+  if (q.trim()) window.ipc.postMessage(JSON.stringify({ t: "go", q }));
+});
+</script></body></html>
