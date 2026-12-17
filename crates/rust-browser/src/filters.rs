@@ -153,10 +153,15 @@ fn css(mut selectors: Vec<String>) -> Option<String> {
         return None;
     }
     selectors.sort();
-    Some(format!(
-        "{}{{display:none!important}}",
-        selectors.join(",\n")
-    ))
+    // One rule per selector: in a combined selector list, a single selector
+    // the engine doesn't understand (such as uBlock's `:has-text()`) would
+    // make the browser drop the whole rule, and every ad it hides.
+    let mut out = String::new();
+    for sel in &selectors {
+        out.push_str(sel);
+        out.push_str("{display:none!important}\n");
+    }
+    Some(out)
 }
 
 fn from_bytes(b: &[u8]) -> Option<Engine> {

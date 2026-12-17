@@ -12,6 +12,7 @@ version without one, and Rust Browser shows it before and after updating.
 - **Privacy mode is now off by default** for new installs, so history and open tabs are kept between sessions. Turn it on in Options → Privacy. If you already use Rust Browser, your current choice is kept.
 
 ### Fixed
+- **Sponsored posts in the YouTube feed are hidden.** One unsupported rule in the filter lists made the browser ignore every hiding rule for the page, so ad cards like "Sponsored" in the home feed stayed visible. Each rule now stands on its own. This also hides more ads on other sites.
 - **The address bar follows the page.** Sites that change their address without loading a new page (most modern web apps, and links to a section of a page) now update the address bar, history and bookmarks star as you click around.
 
 ## 0.7.0 - 2026-12-17
