@@ -1,5 +1,5 @@
 // Shared keyboard map. Included in the browser chrome and injected into every
-// page, so shortcuts work no matter where focus is. "mod" is Ctrl, or Cmd on macOS.
+// page, so shortcuts work no matter where focus is. "mod" is Ctrl.
 (function () {
   const MAP = {
     "mod+t": "new_tab", "mod+w": "close_tab", "mod+f4": "close_tab",
@@ -24,9 +24,9 @@
   function combo(e) {
     let k = (e.key || "").toLowerCase();
     if (k === " ") k = "space";
-    if ((e.ctrlKey || e.metaKey) && e.code && e.code.startsWith("Digit")) k = e.code.slice(5);
+    if (e.ctrlKey && e.code && e.code.startsWith("Digit")) k = e.code.slice(5);
     let s = "";
-    if (e.ctrlKey || e.metaKey) s += "mod+";
+    if (e.ctrlKey) s += "mod+";
     if (e.altKey) s += "alt+";
     if (e.shiftKey && k !== "+") s += "shift+";
     return s + k;

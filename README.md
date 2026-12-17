@@ -29,19 +29,19 @@ address bar, a quick switcher, and a browser that keeps memory down on its own.
 │  UI webview: tab strip, address bar, Ctrl+K  │  ~20 KB of HTML/JS, no framework
 ├──────────────────────────────────────────────┤
 │  one webview per *loaded* tab (wry)          │  system engine:
-│  unloaded tabs = just { url, title } in Rust │  WebView2 / WKWebView / WebKitGTK
+│  unloaded tabs = just { url, title } in Rust │  WebView2 (ships with Windows)
 └──────────────────────────────────────────────┘
 ```
 
 * **System webview through [wry](https://github.com/tauri-apps/wry), not a
   bundled engine.** Shipping Chromium (CEF) means a 150 MB+ download and a
-  second copy of an engine in memory. Using the OS engine (WebView2 on Windows,
-  WKWebView on macOS, WebKitGTK on Linux) keeps the binary at ~1 MB, shares
-  engine code pages with the OS, and gets security patches from OS updates.
+  second copy of an engine in memory. Using WebView2, which ships with
+  Windows, keeps the binary at ~1 MB, shares engine code pages with Edge and
+  Windows, and gets security patches from Windows/Edge updates.
   Servo was considered; it is not yet compatible enough for everyday sites.
 * **Native Rust shell, tiny HTML UI.** Window, tab model, session, history and
   memory policy are all Rust. The tab bar is a single small HTML page with no
-  framework, rendered without GPU compositing on Linux to keep its process small.
+  framework.
 * **Memory is managed by unloading, not by throttling.** The most effective
   memory saving is to not keep pages alive that you aren't looking at. Rust Browser
   destroys the webview of background tabs that have been idle (default 10 min)
@@ -73,10 +73,9 @@ with Windows (the same engine as Edge), so there is nothing to install.
 * **Cross-compile from Linux:** `rustup target add x86_64-pc-windows-gnu`,
   install `mingw-w64`, then `cargo build --release --target x86_64-pc-windows-gnu`.
 
-Windows-only extras: background tabs are switched to WebView2's low-memory
-mode (and the visible one too when the window is minimized), scrollbars and
-form controls follow the dark/light theme, and Edge's built-in `Ctrl+F` find
-bar works in every tab.
+Background tabs are switched to WebView2's low-memory mode (and the visible
+one too when the window is minimized), scrollbars and form controls follow
+the dark/light theme, and Edge's built-in `Ctrl+F` find bar works in every tab.
 
 ## Hardware acceleration
 
@@ -141,9 +140,6 @@ Built in, on by default, written in Rust:
 Settings: `"block_ads"`, `"anti_tracking"`, `"tracking_prevention"`
 (`basic` / `balanced` / `strict`), `"blocking_off_sites"`.
 
-On macOS/Linux, network blocking is not wired up yet (it needs each engine's
-own content-filter API); cosmetic hiding works there.
-
 ## Updates and releases
 
 * Every change is committed to `main`; CI lints, tests and builds it. Nothing
@@ -171,25 +167,20 @@ To release: bump `version` in `Cargo.toml`, add its CHANGELOG section and
 commit to `main`. Then the owner publishes it: GitHub → **Actions** →
 **Release** → **Run workflow** (or pushes a `v0.3.0` tag).
 
-## Run it (other platforms)
+## Developing
 
-Needs Rust 1.85+ (edition 2024).
-
-* **Windows 10/11:** WebView2 runtime is preinstalled on current Windows.
-* **macOS:** nothing extra.
-* **Linux:** `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev`
-  (Fedora: `webkit2gtk4.1-devel gtk3-devel`).
+Needs Rust 1.85+ (edition 2024). Rust Browser is **Windows-only** (Windows
+10/11, x64); building the app for any other target stops with a compile error.
+The platform-independent core (`crates/browser-core`) builds and tests anywhere.
 
 ```sh
-cargo run --release              # opens your last session or a new tab
+cargo run --release                 # opens your last session or a new tab
 cargo run --release -- github.com   # open URLs or searches directly
-cargo test                       # core unit tests
+cargo test                          # unit tests
+cargo test -p browser-core          # core tests only (any OS)
 ```
 
-Linux note: on some NVIDIA setups WebKitGTK shows blank pages; run with
-`WEBKIT_DISABLE_DMABUF_RENDERER=1`.
-
-## Keyboard (Cmd instead of Ctrl on macOS)
+## Keyboard
 
 Shortcuts work wherever focus is: in the bar or inside a page.
 
@@ -236,15 +227,11 @@ Set `unload_idle_minutes` or `max_loaded_background_tabs` to `0` to disable that
 Kept in priority order, and each item has to earn its place against the
 anti-bloat goal.
 
-1. **Find in page** on macOS/Linux (Windows already has it) and **downloads** (save-to-folder with a small
-   status chip, no download manager window).
-2. **Shield on macOS/Linux** via WKContentRuleList / WebKit content filters,
-   plus scriptlet injection for YouTube-style in-player ads.
-3. **Address bar suggestions** inline (history + open tabs), reusing the
-   quick-switcher ranking.
-4. **Engine-level memory hints**: WebView2 `TrySuspend` for background tabs
-   (low-memory mode is already on); WebKit memory-pressure settings
-   on Linux/macOS; per-tab memory readout in the tab tooltip.
+1. **Downloads**: save-to-folder with a small status chip, no download
+   manager window.
+2. **Scriptlet injection** for YouTube-style in-player ads.
+3. **Per-tab memory readout** in the tab tooltip.
+4. **Installer-free portable mode** switch (profile next to the exe).
 5. **Private windows** (`Ctrl+Shift+N`, incognito context) and multiple windows.
 6. **Tab hibernation snapshots**: keep scroll position and form state when a
    tab is unloaded.

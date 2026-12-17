@@ -54,12 +54,12 @@ impl Shield {
 
     /// Record a main-frame navigation; returns a cleaned URL to load instead
     /// when the link carried tracking parameters.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn on_navigation(&mut self, tab: TabId, url: &str) -> Option<String> {
         if self.anti_tracking
-            && let Some(clean) = browser_core::privacy::strip_tracking_params(url) {
-                return Some(clean);
-            }
+            && let Some(clean) = browser_core::privacy::strip_tracking_params(url)
+        {
+            return Some(clean);
+        }
         self.page_urls.insert(tab, url.to_string());
         self.blocked.insert(tab, 0);
         None
@@ -89,7 +89,6 @@ pub fn cosmetic_js(css: &str, slot: &str) -> String {
 pub const COLLECT_JS: &str = "(function(){function go(){var c=new Set(),i=new Set();var all=document.querySelectorAll('[class],[id]');for(var k=0;k<all.length&&k<20000;k++){var e=all[k];if(e.id)i.add(e.id);var cl=e.classList;for(var j=0;j<cl.length;j++)c.add(cl[j]);}window.ipc.postMessage(JSON.stringify({t:'cosmetic',classes:[...c].slice(0,5000),ids:[...i].slice(0,5000)}));}go();setTimeout(go,2500);})()";
 
 /// Hook a tab's webview: check every request against the filters.
-#[cfg(target_os = "windows")]
 pub fn install(
     wv: &wry::WebView,
     tab: TabId,
@@ -108,7 +107,11 @@ pub fn install(
 
     unsafe {
         // Engine-level tracking prevention for this profile.
-        if let Ok(p) = core.cast::<ICoreWebView2_13>().and_then(|c| c.Profile()).and_then(|p| p.cast::<ICoreWebView2Profile3>()) {
+        if let Ok(p) = core
+            .cast::<ICoreWebView2_13>()
+            .and_then(|c| c.Profile())
+            .and_then(|p| p.cast::<ICoreWebView2Profile3>())
+        {
             let level = match (anti_tracking, tracking_level) {
                 (false, _) => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
                 (true, "basic") => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC,
@@ -126,7 +129,9 @@ pub fn install(
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
                 COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
             ),
-            Err(_) => core.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL),
+            Err(_) => {
+                core.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+            }
         };
         if added.is_err() {
             return;
@@ -144,7 +149,10 @@ pub fn install(
                 let mut p = PWSTR::null();
                 req.Uri(&mut p)?;
                 let uri = take_pwstr(p);
-                if !(uri.starts_with("http://") || uri.starts_with("https://") || uri.starts_with("ws")) {
+                if !(uri.starts_with("http://")
+                    || uri.starts_with("https://")
+                    || uri.starts_with("ws"))
+                {
                     return Ok(());
                 }
                 let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
@@ -180,7 +188,8 @@ pub fn install(
         match ctx {
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET => "stylesheet",
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => "image",
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_TEXT_TRACK => "media",
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
+            | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_TEXT_TRACK => "media",
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => "font",
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "script",
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
@@ -192,16 +201,4 @@ pub fn install(
             _ => "other",
         }
     }
-}
-
-/// Network blocking needs WebView2's request hook; on other platforms only
-/// the cosmetic rules and link cleaning apply for now.
-#[cfg(not(target_os = "windows"))]
-pub fn install(
-    _wv: &wry::WebView,
-    _tab: TabId,
-    _shield: SharedShield,
-    _on_blocked: impl Fn(TabId) + 'static,
-    _tracking_level: &str,
-) {
 }

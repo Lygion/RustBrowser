@@ -2,22 +2,28 @@
 //!
 //! Architecture: one native window (tao), one small webview for the browser
 //! UI (tab strip, address bar, quick switcher) and one webview per *loaded*
-//! tab, all rendered by the operating system's own engine through wry
-//! (WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux). Rust Browser
+//! tab, all rendered by Windows' own WebView2 engine through wry. Rust Browser
 //! ships no engine of its own, so the binary is a few MB and the engine is
-//! shared with, and kept patched by, the OS.
+//! shared with, and kept patched by, Windows.
+//!
+//! Rust Browser is Windows-only.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(not(target_os = "windows"))]
+compile_error!(
+    "Rust Browser is Windows-only. Build it for a Windows target (x86_64-pc-windows-msvc or x86_64-pc-windows-gnu)."
+);
 
 mod filters;
 mod host;
 mod shield;
 mod updater;
 
-use host::Host;
 use browser_core::{
     History, NEWTAB_URL, Settings, Tab, TabId, TabManager, now_ms, resolve_input, unload_candidates,
 };
+use host::Host;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -34,7 +40,9 @@ use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBu
 const BAR_H: f64 = 80.0;
 /// How often the background memory check runs.
 const TICK: Duration = Duration::from_secs(20);
-const ZOOM_STEPS: [f64; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+const ZOOM_STEPS: [f64; 13] = [
+    0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
+];
 
 const KEYMAP_JS: &str = include_str!("../ui/keymap.js");
 const INJECT_JS: &str = include_str!("../ui/inject.js");
@@ -60,7 +68,10 @@ pub enum Ev {
     /// Make sure the window is visible.
     Show,
     /// Result of an update check (`manual` = the user asked).
-    UpdateChecked { result: Result<Option<browser_core::update::Available>, String>, manual: bool },
+    UpdateChecked {
+        result: Result<Option<browser_core::update::Available>, String>,
+        manual: bool,
+    },
     /// The new version was installed; restart into it.
     UpdateInstalled(Result<(), String>),
 }
@@ -69,7 +80,10 @@ pub enum Ev {
 pub enum PageEv {
     Ipc(String),
     Title(String),
-    Load { started: bool, url: String },
+    Load {
+        started: bool,
+        url: String,
+    },
     NewWindow(String),
     /// Load this URL instead (tracking parameters removed).
     Redirect(String),
@@ -130,7 +144,11 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
 }
 
 fn bg_color(theme: &str) -> (u8, u8, u8, u8) {
-    if theme == "light" { (245, 246, 248, 255) } else { (15, 17, 21, 255) }
+    if theme == "light" {
+        (245, 246, 248, 255)
+    } else {
+        (15, 17, 21, 255)
+    }
 }
 
 impl App {
@@ -138,14 +156,20 @@ impl App {
 
     fn content_rect(&self) -> Rect {
         let (w, h) = self.size;
-        if self.fullscreen { rect(0.0, 0.0, w, h) } else { rect(0.0, BAR_H, w, h - BAR_H) }
+        if self.fullscreen {
+            rect(0.0, 0.0, w, h)
+        } else {
+            rect(0.0, BAR_H, w, h - BAR_H)
+        }
     }
 
     fn layout(&self) {
         let (w, h) = self.size;
         let chrome_h = if self.palette_open { h } else { BAR_H };
         let _ = self.chrome.set_bounds(rect(0.0, 0.0, w, chrome_h));
-        let _ = self.chrome.set_visible(self.palette_open || !self.fullscreen);
+        let _ = self
+            .chrome
+            .set_visible(self.palette_open || !self.fullscreen);
         if let Some(v) = self.active_view() {
             let _ = v.set_bounds(self.content_rect());
             // The quick switcher is drawn by the UI webview, which sits under
@@ -170,7 +194,9 @@ impl App {
         let cfg = json!({ "theme": self.settings.theme, "dial": self.settings.speed_dial });
         // `</` can't appear inside the inline script.
         let cfg = cfg.to_string().replace("</", "<\\/");
-        NEWTAB_HTML.replace("__ACCENT__", &accent).replace("__CONFIG__", &cfg)
+        NEWTAB_HTML
+            .replace("__ACCENT__", &accent)
+            .replace("__CONFIG__", &cfg)
     }
 
     /// Create the webview for a tab (it is hidden until activated).
@@ -184,15 +210,23 @@ impl App {
         let newtab = (url == NEWTAB_URL).then(|| self.newtab_html());
         // Pages are drawn on white like every browser; only the new-tab page
         // (which paints its own background) uses the theme colour.
-        let bg = if newtab.is_some() { bg_color(&self.settings.theme) } else { (255, 255, 255, 255) };
+        let bg = if newtab.is_some() {
+            bg_color(&self.settings.theme)
+        } else {
+            (255, 255, 255, 255)
+        };
 
-        let (p1, p2, p3, p4) = (self.proxy.clone(), self.proxy.clone(), self.proxy.clone(), self.proxy.clone());
+        let (p1, p2, p3, p4) = (
+            self.proxy.clone(),
+            self.proxy.clone(),
+            self.proxy.clone(),
+            self.proxy.clone(),
+        );
         let init = if self.settings.anti_tracking {
             format!("{KEYMAP_JS}\n{INJECT_JS}\n{}", shield::GPC_JS)
         } else {
             format!("{KEYMAP_JS}\n{INJECT_JS}")
         };
-        #[cfg(target_os = "windows")]
         let (nav_shield, p5) = (self.shield.clone(), self.proxy.clone());
         let mut b = WebViewBuilder::new_with_web_context(&mut self.ctx)
             .with_bounds(bounds)
@@ -218,7 +252,6 @@ impl App {
             });
         // Main-frame navigations: remember the page for third-party rules and
         // strip tracking parameters. (WebView2 reports main-frame only.)
-        #[cfg(target_os = "windows")]
         {
             b = b.with_navigation_handler(move |url| {
                 let clean = nav_shield.borrow_mut().on_navigation(id, &url);
@@ -238,7 +271,6 @@ impl App {
         };
         match self.host.build(b) {
             Ok(v) => {
-                host::tune_tab_webview(&v, &self.engine);
                 let p = self.proxy.clone();
                 shield::install(
                     &v,
@@ -286,21 +318,26 @@ impl App {
                 continue;
             }
             if let Some(v) = self.views.get(&t.id)
-                && host::try_suspend(v) {
-                    log(&format!("suspended tab {}", t.id));
-                    self.suspended.insert(t.id);
-                }
+                && host::try_suspend(v)
+            {
+                log(&format!("suspended tab {}", t.id));
+                self.suspended.insert(t.id);
+            }
         }
     }
 
     fn enforce_memory_policy(&mut self) {
         let idle_ms = self.settings.unload_idle_minutes * 60_000;
-        let ids: Vec<TabId> =
-            unload_candidates(&self.tabs, now_ms(), idle_ms, self.settings.max_loaded_background_tabs)
-                .into_iter()
-                // Never cut off music or a video playing in the background.
-                .filter(|id| !self.views.get(id).is_some_and(host::is_playing_audio))
-                .collect();
+        let ids: Vec<TabId> = unload_candidates(
+            &self.tabs,
+            now_ms(),
+            idle_ms,
+            self.settings.max_loaded_background_tabs,
+        )
+        .into_iter()
+        // Never cut off music or a video playing in the background.
+        .filter(|id| !self.views.get(id).is_some_and(host::is_playing_audio))
+        .collect();
         for id in &ids {
             log(&format!("unloaded tab {id} to free memory"));
             self.unload(*id);
@@ -317,10 +354,11 @@ impl App {
             return;
         }
         if let Some(v) = self.active_view()
-            && self.tabs.active_id() != Some(id) {
-                let _ = v.set_visible(false);
-                host::set_foreground(v, false);
-            }
+            && self.tabs.active_id() != Some(id)
+        {
+            let _ = v.set_visible(false);
+            host::set_foreground(v, false);
+        }
         self.tabs.activate(id, now_ms());
         self.suspended.remove(&id);
         self.load_view(id);
@@ -342,7 +380,11 @@ impl App {
     }
 
     fn close_tab(&mut self, id: TabId) {
-        log(&format!("close_tab {id}: {} tabs before, active {:?}", self.tabs.len(), self.tabs.active_id()));
+        log(&format!(
+            "close_tab {id}: {} tabs before, active {:?}",
+            self.tabs.len(),
+            self.tabs.active_id()
+        ));
         self.views.remove(&id);
         self.shield.borrow_mut().forget(id);
         let next = self.tabs.close(id);
@@ -423,7 +465,11 @@ impl App {
                 }
             }
             c if c.starts_with("tab_") => {
-                if let Some(id) = c[4..].parse::<usize>().ok().and_then(|n| self.tabs.nth(n.saturating_sub(1))) {
+                if let Some(id) = c[4..]
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| self.tabs.nth(n.saturating_sub(1)))
+                {
                     self.activate(id)
                 }
             }
@@ -435,18 +481,16 @@ impl App {
                 let _ = self.chrome.focus();
                 let _ = self.chrome.evaluate_script("K.openPalette()");
             }
-            "reload" | "hard_reload" => {
-                match self.active_view() {
-                    Some(v) => {
-                        let _ = v.reload();
-                    }
-                    None => {
-                        if let Some(id) = active {
-                            self.activate(id)
-                        }
+            "reload" | "hard_reload" => match self.active_view() {
+                Some(v) => {
+                    let _ = v.reload();
+                }
+                None => {
+                    if let Some(id) = active {
+                        self.activate(id)
                     }
                 }
-            }
+            },
             "stop" => {
                 if let Some(v) = self.active_view() {
                     let _ = v.evaluate_script("window.stop()");
@@ -471,8 +515,17 @@ impl App {
                 if let Some(id) = active {
                     let cur = self.tabs.get(id).map(|t| t.zoom).unwrap_or(1.0);
                     let z = match cmd {
-                        "zoom_in" => ZOOM_STEPS.iter().copied().find(|s| *s > cur + 0.001).unwrap_or(cur),
-                        "zoom_out" => ZOOM_STEPS.iter().rev().copied().find(|s| *s < cur - 0.001).unwrap_or(cur),
+                        "zoom_in" => ZOOM_STEPS
+                            .iter()
+                            .copied()
+                            .find(|s| *s > cur + 0.001)
+                            .unwrap_or(cur),
+                        "zoom_out" => ZOOM_STEPS
+                            .iter()
+                            .rev()
+                            .copied()
+                            .find(|s| *s < cur - 0.001)
+                            .unwrap_or(cur),
                         _ => 1.0,
                     };
                     if let Some(t) = self.tabs.get_mut(id) {
@@ -491,8 +544,12 @@ impl App {
             }
             "fullscreen" => {
                 self.fullscreen = !self.fullscreen;
-                self.host.window.set_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
-                let _ = self.chrome.evaluate_script(&format!("K.fullscreen({})", self.fullscreen));
+                self.host
+                    .window
+                    .set_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
+                let _ = self
+                    .chrome
+                    .evaluate_script(&format!("K.fullscreen({})", self.fullscreen));
                 self.layout();
             }
             "pin_tab" => {
@@ -516,7 +573,12 @@ impl App {
                 self.render();
             }
             "toggle_theme" => {
-                self.settings.theme = if self.settings.theme == "light" { "dark" } else { "light" }.into();
+                self.settings.theme = if self.settings.theme == "light" {
+                    "dark"
+                } else {
+                    "light"
+                }
+                .into();
                 self.engine.dark = self.settings.theme != "light";
                 let _ = self.settings.save(&self.paths.settings);
                 self.render();
@@ -535,7 +597,10 @@ impl App {
             "restart" => self.exit = Some(true),
             "shield_site" => {
                 // Turn blocking off/on for the current site, then reload it.
-                let key = self.tabs.active().and_then(|t| browser_core::privacy::site_key(&t.url));
+                let key = self
+                    .tabs
+                    .active()
+                    .and_then(|t| browser_core::privacy::site_key(&t.url));
                 if let Some(k) = key {
                     let list = &mut self.settings.blocking_off_sites;
                     if let Some(i) = list.iter().position(|s| *s == k) {
@@ -567,7 +632,8 @@ impl App {
             }
             "tracking_strict" => {
                 let strict = self.settings.tracking_prevention == "strict";
-                self.settings.tracking_prevention = if strict { "balanced" } else { "strict" }.into();
+                self.settings.tracking_prevention =
+                    if strict { "balanced" } else { "strict" }.into();
                 let _ = self.settings.save(&self.paths.settings);
                 self.exit = Some(true);
             }
@@ -609,7 +675,12 @@ impl App {
         let active = self.tabs.active();
         let (can_back, can_fwd) = self
             .active_view()
-            .map(|v| (v.can_go_back().unwrap_or(false), v.can_go_forward().unwrap_or(false)))
+            .map(|v| {
+                (
+                    v.can_go_back().unwrap_or(false),
+                    v.can_go_forward().unwrap_or(false),
+                )
+            })
             .unwrap_or((false, false));
         let tabs: Vec<Value> = self
             .tabs
@@ -633,7 +704,11 @@ impl App {
             "update": self.update.as_ref().map(|a| json!({ "version": a.version, "notes": a.notes })),
             "updateState": self.update_state,
         });
-        log(&format!("render: {} tabs, active {:?}", self.tabs.len(), self.tabs.active_id()));
+        log(&format!(
+            "render: {} tabs, active {:?}",
+            self.tabs.len(),
+            self.tabs.active_id()
+        ));
         if let Err(e) = self.chrome.evaluate_script(&format!("K.render({state})")) {
             log(&format!("render failed: {e}"));
         }
@@ -643,7 +718,9 @@ impl App {
         if !msg.contains("\"hist\"") {
             log(&format!("ui: {}", &msg[..msg.len().min(300)]));
         }
-        let Ok(m) = serde_json::from_str::<Value>(msg) else { return };
+        let Ok(m) = serde_json::from_str::<Value>(msg) else {
+            return;
+        };
         let id = m["id"].as_u64();
         match m["t"].as_str().unwrap_or("") {
             "ready" => {
@@ -701,11 +778,12 @@ impl App {
             }
             "cache_size" => {
                 if let Some(mb) = browser_core::cache::parse_size_mb(m["v"].as_str().unwrap_or(""))
-                    && mb != self.settings.cache_size_mb {
-                        self.settings.cache_size_mb = mb;
-                        let _ = self.settings.save(&self.paths.settings);
-                        self.exit = Some(true);
-                    }
+                    && mb != self.settings.cache_size_mb
+                {
+                    self.settings.cache_size_mb = mb;
+                    let _ = self.settings.save(&self.paths.settings);
+                    self.exit = Some(true);
+                }
             }
             "hist" => {
                 let q = m["q"].as_str().unwrap_or("");
@@ -715,7 +793,9 @@ impl App {
                     .into_iter()
                     .map(|e| json!({ "url": e.url, "title": e.title }))
                     .collect();
-                let _ = self.chrome.evaluate_script(&format!("K.hist({})", Value::Array(hits)));
+                let _ = self
+                    .chrome
+                    .evaluate_script(&format!("K.hist({})", Value::Array(hits)));
             }
             "focus_page" => {
                 if let Some(v) = self.active_view() {
@@ -732,15 +812,24 @@ impl App {
         }
         match ev {
             PageEv::Ipc(body) => {
-                let Ok(m) = serde_json::from_str::<Value>(&body) else { return };
+                let Ok(m) = serde_json::from_str::<Value>(&body) else {
+                    return;
+                };
                 match m["t"].as_str() {
                     // Only act on shortcuts for the tab the user is looking at.
-                    Some("cmd") if self.tabs.active_id() == Some(id) => self.run(m["c"].as_str().unwrap_or("")),
+                    Some("cmd") if self.tabs.active_id() == Some(id) => {
+                        self.run(m["c"].as_str().unwrap_or(""))
+                    }
                     // Class names / ids found on the page: hide generic ad slots.
                     Some("cosmetic") => {
                         let list = |k: &str| -> Vec<String> {
                             m[k].as_array()
-                                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).take(5000).collect())
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|v| v.as_str().map(String::from))
+                                        .take(5000)
+                                        .collect()
+                                })
                                 .unwrap_or_default()
                         };
                         let url = self.tabs.get(id).map(|t| t.url.clone()).unwrap_or_default();
@@ -749,7 +838,8 @@ impl App {
                             if !s.active_for(id) {
                                 return;
                             }
-                            s.filters.generic_hide_css(&url, &list("classes"), &list("ids"))
+                            s.filters
+                                .generic_hide_css(&url, &list("classes"), &list("ids"))
                         };
                         if let (Some(css), Some(v)) = (css, self.views.get(&id)) {
                             let _ = v.evaluate_script(&shield::cosmetic_js(&css, "generic"));
@@ -781,28 +871,28 @@ impl App {
             }
             PageEv::Load { started, url } => {
                 if url.starts_with("http") {
-                    // (On Windows the navigation hook already recorded it.)
-                    #[cfg(not(target_os = "windows"))]
-                    if started {
-                        let mut s = self.shield.borrow_mut();
-                        s.page_urls.insert(id, url.clone());
-                        s.blocked.insert(id, 0);
-                    }
+                    // (The navigation hook already recorded the page.)
                     self.apply_cosmetics(id, &url);
-                    if !started && self.shield.borrow().active_for(id)
-                        && let Some(v) = self.views.get(&id) {
-                            let _ = v.evaluate_script(shield::COLLECT_JS);
-                        }
+                    if !started
+                        && self.shield.borrow().active_for(id)
+                        && let Some(v) = self.views.get(&id)
+                    {
+                        let _ = v.evaluate_script(shield::COLLECT_JS);
+                    }
                 }
                 let t = self.tabs.get_mut(id).unwrap();
                 t.loading = started;
                 // The new-tab page is inline HTML; keep showing our own URL for it.
-                let internal = url.is_empty() || url.starts_with("about:") || url.starts_with("data:");
+                let internal =
+                    url.is_empty() || url.starts_with("about:") || url.starts_with("data:");
                 if !(internal && t.url == NEWTAB_URL) {
                     t.url = url.clone();
                 }
                 if !started {
-                    log(&format!("page loaded in tab {id}: {}", &url[..url.len().min(80)]));
+                    log(&format!(
+                        "page loaded in tab {id}: {}",
+                        &url[..url.len().min(80)]
+                    ));
                 }
                 if !started && !internal {
                     self.history.visit(&url, now_ms());
@@ -837,7 +927,11 @@ impl App {
 
     fn update_repo(&self) -> String {
         let r = self.settings.update_repo.trim();
-        if r.is_empty() { updater::DEFAULT_REPO.to_string() } else { r.to_string() }
+        if r.is_empty() {
+            updater::DEFAULT_REPO.to_string()
+        } else {
+            r.to_string()
+        }
     }
 
     fn check_updates(&mut self, manual: bool) {
@@ -849,7 +943,11 @@ impl App {
         });
     }
 
-    fn on_update_checked(&mut self, result: Result<Option<browser_core::update::Available>, String>, manual: bool) {
+    fn on_update_checked(
+        &mut self,
+        result: Result<Option<browser_core::update::Available>, String>,
+        manual: bool,
+    ) {
         match result {
             Ok(Some(a)) => {
                 log(&format!("update available: {}", a.version));
@@ -882,7 +980,11 @@ impl App {
                 browser_core::changelog::section(CHANGELOG_MD, v).unwrap_or_default(),
             )
         } else {
-            (format!("Rust Browser {v}"), "Changelog".to_string(), browser_core::changelog::from(CHANGELOG_MD, v))
+            (
+                format!("Rust Browser {v}"),
+                "Changelog".to_string(),
+                browser_core::changelog::from(CHANGELOG_MD, v),
+            )
         };
         let c = json!({ "title": title, "sub": sub, "md": md, "mode": "info" });
         let _ = self.chrome.focus();
@@ -891,11 +993,6 @@ impl App {
 
     fn install_update(&mut self) {
         let Some(a) = self.update.clone() else { return };
-        if !cfg!(target_os = "windows") {
-            self.update_state = "error: automatic install is Windows-only".into();
-            self.render();
-            return;
-        }
         self.update_state = "installing".into();
         self.render();
         let (exe, p) = (self.exe.clone(), self.proxy.clone());
@@ -941,7 +1038,9 @@ impl App {
         }
         self.sent_rev = self.history_rev;
         let list = browser_core::popular::candidates(&self.history, 2000);
-        let _ = self.chrome.evaluate_script(&format!("K.predictions({})", json!(list)));
+        let _ = self
+            .chrome
+            .evaluate_script(&format!("K.predictions({})", json!(list)));
     }
 
     fn on_cache_usage(&self, used: u64) {
@@ -955,7 +1054,9 @@ impl App {
     }
 
     fn on_tick(&mut self) {
-        if self.last_filter_check.elapsed() > Duration::from_secs(6 * 3600) && filters::needs_update() {
+        if self.last_filter_check.elapsed() > Duration::from_secs(6 * 3600)
+            && filters::needs_update()
+        {
             self.update_filters();
         }
         if self.history_rev != self.sent_rev {
@@ -976,7 +1077,10 @@ impl App {
             .iter()
             .position(|t| Some(t.id) == self.tabs.active_id())
             .unwrap_or(0);
-        let s = Session { tabs: self.tabs.session(), active };
+        let s = Session {
+            tabs: self.tabs.session(),
+            active,
+        };
         if let Ok(bytes) = serde_json::to_vec(&s) {
             let _ = browser_core::write_atomic(&self.paths.session, &bytes);
         }
@@ -993,14 +1097,22 @@ fn uptime_ms() -> u128 {
     START.get().map(|s| s.elapsed().as_millis()).unwrap_or(0)
 }
 
-static LOG: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+static LOG: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
+    std::sync::OnceLock::new();
 
 fn init_log() {
-    let on = std::env::args().any(|a| a == "--log") || std::env::var_os("RUSTBROWSER_LOG").is_some();
+    let on =
+        std::env::args().any(|a| a == "--log") || std::env::var_os("RUSTBROWSER_LOG").is_some();
     let file = on
         .then(|| {
-            let path = std::env::current_exe().ok()?.with_file_name("RustBrowser.log");
-            std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+            let path = std::env::current_exe()
+                .ok()?
+                .with_file_name("RustBrowser.log");
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .ok()
         })
         .flatten()
         .map(std::sync::Mutex::new);
@@ -1012,10 +1124,11 @@ fn init_log() {
 
 pub fn log(msg: &str) {
     if let Some(Some(f)) = LOG.get()
-        && let Ok(mut f) = f.lock() {
-            use std::io::Write;
-            let _ = writeln!(f, "{} +{}ms {}", now_ms(), uptime_ms(), msg);
-        }
+        && let Ok(mut f) = f.lock()
+    {
+        use std::io::Write;
+        let _ = writeln!(f, "{} +{}ms {}", now_ms(), uptime_ms(), msg);
+    }
 }
 
 fn clear_cache_marker() -> PathBuf {
@@ -1029,12 +1142,12 @@ fn relaunch(exe: &std::path::Path) {
 }
 
 fn open_with_os(path: &std::path::Path) {
-    #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("cmd").arg("/C").arg("start").arg("").arg(path).spawn();
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(path).spawn();
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open").arg(path).spawn();
+    let r = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("start")
+        .arg("")
+        .arg(path)
+        .spawn();
     if let Err(e) = r {
         eprintln!("rust-browser: could not open {}: {e}", path.display());
     }
@@ -1062,7 +1175,6 @@ fn main() -> wry::Result<()> {
     }
     let _ = std::fs::create_dir_all(&cache_dir);
     let engine = host::EngineOptions {
-        #[cfg(target_os = "windows")]
         env: Default::default(),
         dark: settings.theme != "light",
         gpu: settings.hardware_acceleration,
@@ -1072,7 +1184,6 @@ fn main() -> wry::Result<()> {
     let restarted = std::env::args().any(|a| a == "--restarted");
 
     log("settings, history and cache folder loaded");
-    host::init()?;
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     log("event loop ready");
@@ -1081,7 +1192,10 @@ fn main() -> wry::Result<()> {
         .with_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(480.0, 300.0))
         .with_visible(false)
-        .with_window_icon(tao::window::Icon::from_rgba(include_bytes!("../assets/icon-64.rgba").to_vec(), 64, 64).ok())
+        .with_window_icon(
+            tao::window::Icon::from_rgba(include_bytes!("../assets/icon-64.rgba").to_vec(), 64, 64)
+                .ok(),
+        )
         .build(&event_loop)
         .expect("failed to create window");
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
@@ -1118,7 +1232,6 @@ fn main() -> wry::Result<()> {
             }
         }
     };
-    host::tune_ui_webview(&chrome);
 
     let settings_for_shield = settings.clone();
     log("ui webview created");
@@ -1164,7 +1277,10 @@ fn main() -> wry::Result<()> {
     }
 
     // Tabs: URLs from the command line, else last session, else a new tab.
-    let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect();
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with("--"))
+        .collect();
     let mut first = None;
     if args.is_empty() && app.settings.restore_session {
         let saved: Session = std::fs::read(&app.paths.session)
@@ -1212,7 +1328,9 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::CacheUsage(b)) => app.on_cache_usage(b),
             Event::UserEvent(Ev::Blocked(t)) => app.on_blocked(t),
             Event::UserEvent(Ev::Show) => app.host.window.set_visible(true),
-            Event::UserEvent(Ev::UpdateChecked { result, manual }) => app.on_update_checked(result, manual),
+            Event::UserEvent(Ev::UpdateChecked { result, manual }) => {
+                app.on_update_checked(result, manual)
+            }
             Event::UserEvent(Ev::UpdateInstalled(r)) => match r {
                 Ok(()) => {
                     log("update installed, restarting");
@@ -1228,7 +1346,10 @@ fn main() -> wry::Result<()> {
                 app.shield.borrow_mut().filters.replace(&bytes);
                 app.render();
             }
-            Event::WindowEvent { event: WindowEvent::Resized(s), .. } => {
+            Event::WindowEvent {
+                event: WindowEvent::Resized(s),
+                ..
+            } => {
                 let l = s.to_logical::<f64>(app.host.window.scale_factor());
                 // Minimized: let the engine trim the visible tab too.
                 if let Some(v) = app.active_view() {
@@ -1239,7 +1360,10 @@ fn main() -> wry::Result<()> {
                     app.layout();
                 }
             }
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => app.exit = Some(false),
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => app.exit = Some(false),
             _ => {}
         }
         if let Some(restart) = app.exit.take() {

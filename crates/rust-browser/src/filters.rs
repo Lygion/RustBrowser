@@ -5,7 +5,7 @@
 //! * The compiled engine is cached on disk (`filters/engine.dat`), so startup
 //!   only deserializes it (a few ms) instead of parsing ~3 MB of rules.
 //! * Lists refresh in a background thread every 4 days using the OS's own
-//!   `curl` (built into Windows 10+, macOS and Linux), so Rust Browser carries no
+//!   `curl` (built into Windows 10 and later), so Rust Browser carries no
 //!   HTTP or TLS library of its own.
 
 use adblock::Engine;
@@ -15,8 +15,14 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 pub const LISTS: &[(&str, &str)] = &[
-    ("easylist", "https://raw.githubusercontent.com/easylist/easylist/gh-pages/easylist.txt"),
-    ("easyprivacy", "https://raw.githubusercontent.com/easylist/easylist/gh-pages/easyprivacy.txt"),
+    (
+        "easylist",
+        "https://raw.githubusercontent.com/easylist/easylist/gh-pages/easylist.txt",
+    ),
+    (
+        "easyprivacy",
+        "https://raw.githubusercontent.com/easylist/easylist/gh-pages/easyprivacy.txt",
+    ),
 ];
 const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 3600);
 
@@ -35,7 +41,9 @@ pub struct Filters {
 impl Filters {
     /// Load the compiled engine from disk, if there is one.
     pub fn load() -> Self {
-        let engine = std::fs::read(engine_path()).ok().and_then(|b| from_bytes(&b));
+        let engine = std::fs::read(engine_path())
+            .ok()
+            .and_then(|b| from_bytes(&b));
         Self { engine }
     }
 
@@ -52,9 +60,10 @@ impl Filters {
 
     /// Should this request be blocked? `kind` is an adblock request type
     /// ("script", "image", "sub_frame", ...).
-    #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
     pub fn should_block(&self, url: &str, page_url: &str, kind: &str) -> bool {
-        let Some(engine) = &self.engine else { return false };
+        let Some(engine) = &self.engine else {
+            return false;
+        };
         match Request::new(url, page_url, kind, "GET") {
             Ok(req) => engine.check_network_request(&req).should_block(),
             Err(_) => false,
@@ -70,7 +79,12 @@ impl Filters {
 
     /// CSS hiding generic ad containers (`##.adsbygoogle`, `###ad-top`, ...)
     /// among the classes and ids actually present on the page.
-    pub fn generic_hide_css(&self, page_url: &str, classes: &[String], ids: &[String]) -> Option<String> {
+    pub fn generic_hide_css(
+        &self,
+        page_url: &str,
+        classes: &[String],
+        ids: &[String],
+    ) -> Option<String> {
         let engine = self.engine.as_ref()?;
         let res = engine.url_cosmetic_resources(page_url);
         if res.generichide {
@@ -85,7 +99,10 @@ fn css(mut selectors: Vec<String>) -> Option<String> {
         return None;
     }
     selectors.sort();
-    Some(format!("{}{{display:none!important}}", selectors.join(",\n")))
+    Some(format!(
+        "{}{{display:none!important}}",
+        selectors.join(",\n")
+    ))
 }
 
 fn from_bytes(b: &[u8]) -> Option<Engine> {
@@ -125,9 +142,10 @@ pub fn update_in_background(done: impl FnOnce(Vec<u8>) + Send + 'static) {
             }
             // Fall back to the last good copy if the download failed.
             if let Ok(t) = std::fs::read_to_string(&path)
-                && t.len() > 1000 {
-                    texts.push(t);
-                }
+                && t.len() > 1000
+            {
+                texts.push(t);
+            }
         }
         if texts.is_empty() {
             return;
@@ -141,8 +159,17 @@ pub fn update_in_background(done: impl FnOnce(Vec<u8>) + Send + 'static) {
 
 pub fn download(url: &str, to: &std::path::Path) -> bool {
     let mut cmd = std::process::Command::new("curl");
-    cmd.args(["-sSfL", "--compressed", "--max-time", "300", "-A", "Rust Browser", "-o"]).arg(to).arg(url);
-    #[cfg(target_os = "windows")]
+    cmd.args([
+        "-sSfL",
+        "--compressed",
+        "--max-time",
+        "300",
+        "-A",
+        "Rust Browser",
+        "-o",
+    ])
+    .arg(to)
+    .arg(url);
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -166,23 +193,41 @@ news.com#@#.ad-banner
 ";
 
     fn filters() -> Filters {
-        Filters { engine: from_bytes(&compile(&[LIST.to_string()])) }
+        Filters {
+            engine: from_bytes(&compile(&[LIST.to_string()])),
+        }
     }
 
     #[test]
     fn blocks_ads_and_trackers() {
         let f = filters();
-        assert!(f.should_block("https://ad.doubleclick.net/x.js", "https://news.com/", "script"));
-        assert!(f.should_block("https://ads.example.com/b.png", "https://news.com/", "image"));
+        assert!(f.should_block(
+            "https://ad.doubleclick.net/x.js",
+            "https://news.com/",
+            "script"
+        ));
+        assert!(f.should_block(
+            "https://ads.example.com/b.png",
+            "https://news.com/",
+            "image"
+        ));
         assert!(f.should_block("https://tracker.io/t.js", "https://news.com/", "script"));
     }
 
     #[test]
     fn respects_exceptions_and_options() {
         let f = filters();
-        assert!(!f.should_block("https://ads.example.com/allowed.js", "https://news.com/", "script"));
+        assert!(!f.should_block(
+            "https://ads.example.com/allowed.js",
+            "https://news.com/",
+            "script"
+        ));
         // $third-party: fine on its own site.
-        assert!(!f.should_block("https://ads.example.com/b.png", "https://example.com/", "image"));
+        assert!(!f.should_block(
+            "https://ads.example.com/b.png",
+            "https://example.com/",
+            "image"
+        ));
         // $script only.
         assert!(!f.should_block("https://tracker.io/pixel.png", "https://news.com/", "image"));
         assert!(!f.should_block("https://news.com/app.js", "https://news.com/", "script"));
@@ -191,7 +236,11 @@ news.com#@#.ad-banner
     #[test]
     fn cosmetic_css_for_site() {
         let f = filters();
-        assert!(f.hide_css("https://example.org/page").unwrap().contains(".sponsored-box"));
+        assert!(
+            f.hide_css("https://example.org/page")
+                .unwrap()
+                .contains(".sponsored-box")
+        );
         assert!(f.hide_css("https://news.com/").is_none());
     }
 
@@ -199,10 +248,15 @@ news.com#@#.ad-banner
     fn generic_css_from_page_classes() {
         let f = filters();
         let classes = vec!["ad-banner".to_string(), "article".to_string()];
-        let css = f.generic_hide_css("https://blog.com/", &classes, &[]).unwrap();
+        let css = f
+            .generic_hide_css("https://blog.com/", &classes, &[])
+            .unwrap();
         assert!(css.contains(".ad-banner") && !css.contains("article"));
         // Exception rule for news.com.
-        assert!(f.generic_hide_css("https://news.com/", &classes, &[]).is_none());
+        assert!(
+            f.generic_hide_css("https://news.com/", &classes, &[])
+                .is_none()
+        );
     }
 
     /// Real lists: run with `RUSTBROWSER_LISTS=dir cargo test -- --ignored`.
@@ -216,15 +270,27 @@ news.com#@#.ad-banner
             .collect();
         let t = std::time::Instant::now();
         let bytes = compile(&texts);
-        println!("compile: {:?}, engine.dat: {} KB", t.elapsed(), bytes.len() / 1024);
+        println!(
+            "compile: {:?}, engine.dat: {} KB",
+            t.elapsed(),
+            bytes.len() / 1024
+        );
         let t = std::time::Instant::now();
-        let f = Filters { engine: from_bytes(&bytes) };
+        let f = Filters {
+            engine: from_bytes(&bytes),
+        };
         println!("load from disk: {:?}", t.elapsed());
         let urls = [
-            ("https://securepubads.g.doubleclick.net/tag/js/gpt.js", "script"),
+            (
+                "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+                "script",
+            ),
             ("https://www.google-analytics.com/analytics.js", "script"),
             ("https://connect.facebook.net/en_US/fbevents.js", "script"),
-            ("https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.js", "script"),
+            (
+                "https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.js",
+                "script",
+            ),
             ("https://i.ytimg.com/vi/abc/hqdefault.jpg", "image"),
         ];
         let t = std::time::Instant::now();
@@ -234,7 +300,11 @@ news.com#@#.ad-banner
                 blocked += f.should_block(u, "https://www.example-news.com/article", k) as u32;
             }
         }
-        println!("per check: {:?}, blocked {} of 5", t.elapsed() / 10_000, blocked / 2000);
+        println!(
+            "per check: {:?}, blocked {} of 5",
+            t.elapsed() / 10_000,
+            blocked / 2000
+        );
         assert_eq!(blocked / 2000, 3);
     }
 }

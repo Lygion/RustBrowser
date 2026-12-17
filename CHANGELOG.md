@@ -3,6 +3,12 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.3.1 - 2026-12-17
+
+### Changed
+- **Windows-only.** Rust Browser is now built for Windows 10/11 only. The Linux and macOS code, the Linux build and their docs are gone, which makes the app simpler and lets it rely fully on WebView2.
+- Shortcuts use `Ctrl` only. The Windows key no longer acts as `Ctrl`.
+
 ## 0.3.0 - 2026-12-17
 
 ### New

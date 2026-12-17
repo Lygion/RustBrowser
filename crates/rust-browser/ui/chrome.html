@@ -357,8 +357,8 @@ window.addEventListener("keydown", (e) => { if (clOpen && e.key === "Escape") { 
 // ---------- global keys inside the chrome ----------
 window.addEventListener("keydown", (e) => {
   if ($("pal").classList.contains("on") && (e.key === "Escape")) return;
-  if (e.target === url && !(e.ctrlKey || e.metaKey || e.altKey) && !/^F\d+$/.test(e.key)) return;
-  if (e.target === url && (e.ctrlKey || e.metaKey) && ["a","c","v","x","z","y","arrowleft","arrowright","backspace","delete"].includes(e.key.toLowerCase())) return;
+  if (e.target === url && !(e.ctrlKey || e.altKey) && !/^F\d+$/.test(e.key)) return;
+  if (e.target === url && e.ctrlKey && ["a","c","v","x","z","y","arrowleft","arrowright","backspace","delete"].includes(e.key.toLowerCase())) return;
   window.__rustbrowserKey(e);
 }, true);
 
