@@ -106,7 +106,7 @@ var
 
 function GenerateKey(): String;
 begin
-  Result := Copy(GetSHA1OfString(GetDateTimeString('yyyymmddhhnnsszzz', #0, #0) + IntToStr(GetTickCount) +
+  Result := Copy(GetSHA1OfString(GetDateTimeString('yyyymmddhhnnsszzz', #0, #0) +
     ExpandConstant('{computername}{username}{tmp}')), 1, 20);
 end;
 
