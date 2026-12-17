@@ -64,12 +64,12 @@ crates/
 Rust Browser targets Windows 10/11 first. It uses the WebView2 runtime that ships
 with Windows (the same engine as Edge), so there is nothing to install.
 
-* **Prebuilt:** keep `RustBrowser.exe` and `WebView2Loader.dll` in the same
-  folder and double-click `RustBrowser.exe`.
+* **Prebuilt:** download `RustBrowser.exe` from Releases and double-click it.
+  (Older cross-compiled builds also need the `WebView2Loader.dll` next to it.)
 * **Build on Windows:** install Rust from <https://rustup.rs> (MSVC toolchain,
   with the "Desktop development with C++" build tools), then
-  `cargo build --release`. The exe lands in `target\release\`, with
-  `WebView2Loader.dll` next to it.
+  `cargo build --release`. The exe lands in `target\release\`; the MSVC
+  build links WebView2 statically, so it is a single file.
 * **Cross-compile from Linux:** `rustup target add x86_64-pc-windows-gnu`,
   install `mingw-w64`, then `cargo build --release --target x86_64-pc-windows-gnu`.
 

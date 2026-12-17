@@ -1,9 +1,8 @@
 name: Release
-# Publishes a release ONLY when a version tag (v1.2.3) is pushed. Tags are
-# pushed only after the owner approves a version; installed copies of
-# Rust Browser pick the release up on their next start.
+# Publishes a release only when the owner approves a version ("release it").
+# Installed copies of Rust Browser pick the release up on their next start.
 #
-# Two ways to publish, both done by the owner:
+# Two ways to publish:
 #  * Actions tab -> "Release" -> "Run workflow" on main (the version comes
 #    from Cargo.toml), or
 #  * pushing a tag like v0.3.0.
@@ -46,20 +45,26 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/release/RustBrowser.exe, target/release/WebView2Loader.dll dist/
+          Copy-Item target/release/RustBrowser.exe dist/
+          # MSVC builds link the WebView2 loader statically, so there is
+          # normally no DLL. Ship it only if the toolchain produced one.
+          $files = @("dist/RustBrowser.exe")
+          if (Test-Path target/release/WebView2Loader.dll) {
+            Copy-Item target/release/WebView2Loader.dll dist/
+            $files += "dist/WebView2Loader.dll"
+          }
           $h = (Get-FileHash dist/RustBrowser.exe -Algorithm SHA256).Hash.ToLower()
           "$h  RustBrowser.exe" | Out-File -Encoding ascii -NoNewline dist/RustBrowser.exe.sha256
           # Copies under the old name, so installs from before the rename
           # (which look for kestrel.exe) can still update.
           Copy-Item dist/RustBrowser.exe dist/kestrel.exe
           "$h  kestrel.exe" | Out-File -Encoding ascii -NoNewline dist/kestrel.exe.sha256
-          Compress-Archive -Path dist/RustBrowser.exe, dist/WebView2Loader.dll -DestinationPath dist/RustBrowser-windows-x64.zip
+          Compress-Archive -Path $files -DestinationPath dist/RustBrowser-windows-x64.zip
       - name: Publish release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp CHANGELOG.md dist/CHANGELOG.md
-          gh release create "$TAG" --target "$GITHUB_SHA" \
-            dist/RustBrowser.exe dist/RustBrowser.exe.sha256 dist/kestrel.exe dist/kestrel.exe.sha256 dist/WebView2Loader.dll dist/RustBrowser-windows-x64.zip dist/CHANGELOG.md \
+          gh release create "$TAG" --target "$GITHUB_SHA" dist/* \
             --title "Rust Browser ${TAG#v} by Lygion" --notes-file notes.md
