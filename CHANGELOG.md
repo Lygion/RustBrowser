@@ -3,6 +3,13 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.4.0 - 2026-12-17
+
+### New
+- **Windows installer.** Download `RustBrowser-Setup.exe` from the release and run it. It installs for your user only (no admin prompt) into `%LOCALAPPDATA%\Programs\Rust Browser`, adds a Start menu shortcut (and a desktop one if you tick it), and shows up in Settings > Apps with an uninstaller.
+- **Updates keep working once installed.** The installed browser updates itself from GitHub releases like before, and the version shown in Settings > Apps follows along.
+- Uninstalling asks whether to also delete your tabs, history and settings (it keeps them unless you say yes).
+
 ## 0.3.0 - 2026-12-17
 
 ### New

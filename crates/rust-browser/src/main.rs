@@ -1267,6 +1267,7 @@ fn main() -> wry::Result<()> {
     if app.settings.last_seen_version != updater::CURRENT {
         app.whats_new_pending = app.paths.settings.exists();
         app.settings.last_seen_version = updater::CURRENT.to_string();
+        updater::sync_installed_version(&app.exe);
         let _ = app.settings.save(&app.paths.settings);
     }
     if app.settings.check_for_updates {

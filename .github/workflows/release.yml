@@ -60,6 +60,18 @@ jobs:
           Copy-Item dist/RustBrowser.exe dist/kestrel.exe
           "$h  kestrel.exe" | Out-File -Encoding ascii -NoNewline dist/kestrel.exe.sha256
           Compress-Archive -Path $files -DestinationPath dist/RustBrowser-windows-x64.zip
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress | Out-Null
+          }
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          & $iscc /Qp "/DAppVersion=$v" installer\RustBrowser.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $h = (Get-FileHash dist/RustBrowser-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  RustBrowser-Setup.exe" | Out-File -Encoding ascii -NoNewline dist/RustBrowser-Setup.exe.sha256
       - name: Publish release
         shell: bash
         env:

@@ -19,9 +19,37 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo build --release
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress | Out-Null
+          }
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          & $iscc /Qp "/DAppVersion=$v" installer\RustBrowser.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Installer smoke test (silent install, files, uninstall)
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\Rust Browser"
+          Start-Process dist\RustBrowser-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=desktopicon' -Wait
+          foreach ($f in "$dir\RustBrowser.exe", "$dir\unins000.exe",
+                         "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Rust Browser.lnk") {
+            if (-not (Test-Path $f)) { throw "missing after install: $f" }
+          }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B798F12C-D30D-45E4-8F1E-A710F0FFB563}_is1'
+          (Get-ItemProperty $key).DisplayVersion
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          # The uninstaller hands off to a temp copy of itself; give it time.
+          for ($i = 0; $i -lt 30 -and (Test-Path "$dir\RustBrowser.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path "$dir\RustBrowser.exe") { throw "exe still there after uninstall" }
+          if (Test-Path $key) { throw "uninstall entry still there" }
+          "installer OK"
       - uses: actions/upload-artifact@v4
         with:
           name: RustBrowser-windows-x64-${{ github.sha }}
           path: |
             target/release/RustBrowser.exe
             target/release/WebView2Loader.dll
+            dist/RustBrowser-Setup.exe

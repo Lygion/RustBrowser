@@ -59,19 +59,28 @@ crates/
   rust-browser/   the app: window, webviews, UI (ui/*.html, ui/*.js)
 ```
 
-## Windows (primary platform)
+## Install
 
-Rust Browser targets Windows 10/11 first. It uses the WebView2 runtime that ships
-with Windows (the same engine as Edge), so there is nothing to install.
+Rust Browser runs on Windows 10/11 (x64). It uses the WebView2 runtime that
+ships with Windows (the same engine as Edge).
 
-* **Prebuilt:** download `RustBrowser.exe` from Releases and double-click it.
-  (Older cross-compiled builds also need the `WebView2Loader.dll` next to it.)
+* **Installer (recommended):** download
+  [`RustBrowser-Setup.exe`](https://github.com/Lygion/RustBrowser/releases/latest/download/RustBrowser-Setup.exe)
+  and run it. It installs for your user only, no admin prompt, into
+  `%LOCALAPPDATA%\Programs\Rust Browser`, with a Start menu shortcut and an
+  uninstaller in Settings > Apps. The installed browser updates itself from
+  GitHub releases.
+* **Portable:** download `RustBrowser.exe` from Releases and double-click it.
+  It updates itself the same way.
 * **Build on Windows:** install Rust from <https://rustup.rs> (MSVC toolchain,
   with the "Desktop development with C++" build tools), then
   `cargo build --release`. The exe lands in `target\release\`; the MSVC
   build links WebView2 statically, so it is a single file.
 * **Cross-compile from Linux:** `rustup target add x86_64-pc-windows-gnu`,
   install `mingw-w64`, then `cargo build --release --target x86_64-pc-windows-gnu`.
+* **Build the installer:** install [Inno Setup 6](https://jrsoftware.org/isinfo.php),
+  then after the release build run `iscc /DAppVersion=0.4.0 installer\RustBrowser.iss`.
+  It writes `dist\RustBrowser-Setup.exe`. Releases build it automatically.
 
 Background tabs are switched to WebView2's low-memory mode (and the visible
 one too when the window is minimized), scrollbars and form controls follow

@@ -73,6 +73,30 @@ pub fn install(a: &Available, exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The installer's id (see installer/RustBrowser.iss). Windows lists the
+/// installed app under this key in Settings > Apps.
+const INSTALLER_APP_ID: &str = "{B798F12C-D30D-45E4-8F1E-A710F0FFB563}";
+
+/// After a self-update, keep the version shown in Settings > Apps in step
+/// with the running exe. Only for installed copies (the installer leaves
+/// `unins000.exe` next to the exe); a portable exe is left alone. Called once
+/// per new version, so the `reg` process costs nothing day to day.
+pub fn sync_installed_version(exe: &Path) {
+    let Some(dir) = exe.parent() else { return };
+    if !dir.join("unins000.exe").exists() {
+        return;
+    }
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let key = format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{INSTALLER_APP_ID}_is1");
+    for (name, value) in [("DisplayVersion", CURRENT.to_string()), ("DisplayName", "Rust Browser".to_string())] {
+        let _ = std::process::Command::new("reg")
+            .args(["add", &key, "/v", name, "/t", "REG_SZ", "/d", &value, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+}
+
 fn fetch_text(url: &str) -> Option<String> {
     let dir = std::env::temp_dir();
     let tmp: PathBuf = dir.join(format!("rustbrowser-update-{}.tmp", std::process::id()));
