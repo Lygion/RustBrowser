@@ -43,6 +43,12 @@ pub struct Settings {
     pub update_repo: String,
     /// Shortcuts on the new-tab page: (title, url).
     pub speed_dial: Vec<(String, String)>,
+    /// Privacy mode (standalone setups only): history and open tabs are not
+    /// kept after the browser closes. On by default.
+    pub private_mode: bool,
+    /// With privacy mode: also clear cookies and site data (signs you out of
+    /// sites) when the browser closes. The site cache is kept.
+    pub clear_site_data_on_close: bool,
 }
 
 impl Default for Settings {
@@ -64,6 +70,8 @@ impl Default for Settings {
             tracking_prevention: "balanced".into(),
             blocking_off_sites: Vec::new(),
             theme: "dark".into(),
+            private_mode: true,
+            clear_site_data_on_close: false,
             speed_dial: vec![
                 ("GitHub".into(), "https://github.com".into()),
                 ("YouTube".into(), "https://youtube.com".into()),
@@ -89,6 +97,28 @@ impl Settings {
         s
     }
 
+    /// Settings that the engine reads only at startup: changing them needs
+    /// a restart. Returns the names of those that differ from `running`.
+    pub fn restart_changes(&self, running: &Settings) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if self.hardware_acceleration != running.hardware_acceleration {
+            v.push("hardware_acceleration");
+        }
+        if crate::cache::clamp_mb(self.cache_size_mb) != crate::cache::clamp_mb(running.cache_size_mb) {
+            v.push("cache_size_mb");
+        }
+        if self.cache_dir.trim() != running.cache_dir.trim() {
+            v.push("cache_dir");
+        }
+        if self.anti_tracking != running.anti_tracking {
+            v.push("anti_tracking");
+        }
+        if self.tracking_prevention != running.tracking_prevention {
+            v.push("tracking_prevention");
+        }
+        v
+    }
+
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         crate::write_atomic(path, &serde_json::to_vec_pretty(self)?)
     }
@@ -103,5 +133,20 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
         assert_eq!(s.theme, "light");
         assert_eq!(s.unload_idle_minutes, 10);
+        assert!(s.private_mode, "privacy mode is on by default");
+        assert!(!s.clear_site_data_on_close);
+    }
+
+    #[test]
+    fn restart_changes() {
+        let a = Settings::default();
+        let mut b = a.clone();
+        assert!(b.restart_changes(&a).is_empty());
+        b.theme = "light".into();
+        b.block_ads = false;
+        assert!(b.restart_changes(&a).is_empty(), "live settings need no restart");
+        b.hardware_acceleration = false;
+        b.cache_size_mb = 2048;
+        assert_eq!(b.restart_changes(&a), ["hardware_acceleration", "cache_size_mb"]);
     }
 }

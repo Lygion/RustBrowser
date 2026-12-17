@@ -3,6 +3,17 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.5.0 - 2026-12-17
+
+### New
+- **Options page.** Every setting in one place: click the gear in the toolbar, press `Ctrl+,`, or `Ctrl+K` → "Options". Privacy, search engine, theme and accent colour, hardware acceleration, site cache size and folder, tab unloading, ad and tracker blocking (including the list of sites where it's off), updates and your setup type. Settings that need a restart say so, and a "Restart now" button appears.
+- **Privacy mode (Standalone), on by default.** When the browser closes, your history and open tabs are forgotten and it starts fresh next time. Optional: also clear cookies and site data on close (signs you out of sites; the site cache is kept). Restarts the browser does itself, such as applying a setting or an update, keep your tabs. Client and Server setups keep their normal history.
+- **Tabs in the title bar.** Tabs now sit on the same row as minimize, maximize and close. Drag empty space in that row to move the window, double-click it to maximize, and drag the edges to resize (snap layouts still work).
+
+### Changed
+- Because privacy mode starts on, the first start of 0.5.0 clears your saved history and tabs. Turn privacy mode off in Options to keep them from then on.
+- Double-clicking empty space next to the tabs now maximizes the window (it used to open a new tab; use `+` or `Ctrl+T`).
+
 ## 0.4.0 - 2026-12-17
 
 ### New

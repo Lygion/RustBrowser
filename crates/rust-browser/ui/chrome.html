@@ -6,7 +6,21 @@
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--fg);font:13px system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none;-webkit-user-select:none}
 #bar{position:fixed;inset:0 0 auto 0;height:80px;background:var(--bar);border-bottom:1px solid var(--line)}
-#tabs{display:flex;height:38px;padding:5px 6px 0;gap:3px;overflow:hidden}
+/* Title bar: tabs share the row with the window buttons. Empty space in
+   the row drags the window; double-click maximizes. */
+#top{display:flex;height:38px}
+#tabs{display:flex;flex:1 1 auto;min-width:0;height:38px;padding:5px 6px 0;gap:3px;overflow:hidden}
+#grip{flex:0 0 48px}
+#win{display:flex;flex:none}
+#win button{width:46px;height:38px;border:0;background:none;color:var(--fg);font:10px "Segoe Fluent Icons","Segoe MDL2 Assets";display:grid;place-items:center}
+#win button:hover{background:var(--tabh)}
+#win #wclose:hover{background:#c42b1c;color:#fff}
+/* Resize from the top edge (the other edges use Windows' own borders). */
+.rz{position:fixed;top:0;height:5px;z-index:50}
+#rzn{left:8px;right:8px;cursor:n-resize}
+#rznw{left:0;width:8px;cursor:nw-resize}
+#rzne{right:0;width:8px;cursor:ne-resize}
+.max .rz{display:none}
 .tab{position:relative;display:flex;align-items:center;gap:7px;flex:1 1 200px;max-width:220px;min-width:34px;padding:0 6px 0 10px;border-radius:8px 8px 0 0;background:var(--tab);color:var(--mut);cursor:default;overflow:hidden}
 .tab:hover{background:var(--tabh)}
 .tab.on{background:var(--bg);color:var(--fg)}
@@ -46,7 +60,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 #upd.err{background:#c0392b;color:#fff}
 #upd.busy{opacity:.7}
 #shield{width:auto;min-width:30px;padding:0 7px;gap:4px;display:flex;align-items:center;color:var(--acc);font-size:12px;font-variant-numeric:tabular-nums}
-#shield svg{width:16px;height:16px}
+#shield svg,#opts svg{width:16px;height:16px}
 #shield.off{color:var(--mut)}
 #shield.off svg{opacity:.5}
 #pal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45)}
@@ -77,8 +91,17 @@ body.fs #bar{display:none}
 #clfoot button.primary{background:var(--acc);border-color:var(--acc);color:#0b0d10;font-weight:600}
 </style></head>
 <body>
+<div class="rz" id="rznw" data-d="nw"></div><div class="rz" id="rzn" data-d="n"></div><div class="rz" id="rzne" data-d="ne"></div>
 <div id="bar">
-  <div id="tabs"></div>
+  <div id="top">
+    <div id="tabs"></div>
+    <div id="grip"></div>
+    <div id="win">
+      <button id="wmin" title="Minimize">&#xE921;</button>
+      <button id="wmax" title="Maximize">&#xE922;</button>
+      <button id="wclose" title="Close">&#xE8BB;</button>
+    </div>
+  </div>
   <div id="tool">
     <button class="b" id="back" title="Back (Alt+Left)">&#8592;</button>
     <button class="b" id="fwd" title="Forward (Alt+Right)">&#8594;</button>
@@ -88,6 +111,7 @@ body.fs #bar{display:none}
     <button id="mgd"><i></i><span></span></button>
     <button id="upd"></button>
     <button class="b" id="shield" title="Shield"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span id="bn"></span></button>
+    <button class="b" id="opts" title="Options (Ctrl+,)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
     <button class="b" id="menu" title="Everything (Ctrl+K)">&#8943;</button>
   </div>
 </div>
@@ -124,7 +148,7 @@ function icon(t) {
 const tabEls = new Map(); // id -> element
 const plus = document.createElement("button");
 plus.id = "plus"; plus.textContent = "+"; plus.title = "New tab (Ctrl+T)";
-function tabTitle(t) { return t.title || (t.url === "rustbrowser://newtab" ? "New Tab" : t.url) || "New Tab"; }
+function tabTitle(t) { return t.url === "rustbrowser://options" ? "Options" : t.title || (t.url === "rustbrowser://newtab" ? "New Tab" : t.url) || "New Tab"; }
 function makeTab(t) {
   const el = document.createElement("div");
   el.dataset.id = t.id;
@@ -183,13 +207,38 @@ function renderTabs() {
     const id = +e.dataTransfer.getData("text/rustbrowser-tab");
     if (el && id) send({ t: "move", id, to: +el.dataset.index });
   });
-  // Double-click: empty strip space opens a new tab; a pinned tab unpins.
+  // Double-click: a pinned tab unpins. (Empty strip space is title bar:
+  // see the window controls below.)
   box.addEventListener("dblclick", (e) => {
-    if (e.target === box) return cmd("new_tab");
     const el = tabOf(e);
     if (el && el.classList.contains("pin") && !e.target.closest(".x")) send({ t: "pin", id: +el.dataset.id });
   });
 })();
+
+// ---------- title bar ----------
+(function wireTitleBar() {
+  const win = (a, d) => send({ t: "win", a, d });
+  const isGrip = (e) => e.target.id === "tabs" || e.target.id === "grip" || e.target.id === "top";
+  // Drag starts once the mouse moves with the button held, so a plain
+  // double-click still reaches the dblclick handler.
+  let down = null;
+  $("top").addEventListener("mousedown", (e) => { if (e.button === 0 && isGrip(e)) down = { x: e.screenX, y: e.screenY }; });
+  window.addEventListener("mousemove", (e) => {
+    if (down && (e.buttons & 1) && Math.abs(e.screenX - down.x) + Math.abs(e.screenY - down.y) > 3) { down = null; win("drag"); }
+  });
+  window.addEventListener("mouseup", () => { down = null; });
+  $("top").addEventListener("dblclick", (e) => { if (isGrip(e)) win("max"); });
+  $("top").addEventListener("contextmenu", (e) => e.preventDefault());
+  $("wmin").onclick = () => win("min");
+  $("wmax").onclick = () => win("max");
+  $("wclose").onclick = () => win("close");
+  for (const el of document.querySelectorAll(".rz")) el.addEventListener("mousedown", (e) => { if (e.button === 0) { e.preventDefault(); win("resize", el.dataset.d); } });
+})();
+function renderWindow() {
+  document.documentElement.classList.toggle("max", !!S.maximized);
+  $("wmax").innerHTML = S.maximized ? "&#xE923;" : "&#xE922;";
+  $("wmax").title = S.maximized ? "Restore down" : "Maximize";
+}
 
 // ---------- toolbar ----------
 const url = $("url");
@@ -228,6 +277,7 @@ $("back").onclick = () => cmd("back");
 $("fwd").onclick = () => cmd("forward");
 $("rel").onclick = () => { const a = S.tabs.find((t) => t.id === S.active); cmd(a && a.loading ? "stop" : "reload"); };
 $("menu").onclick = () => K.openPalette();
+$("opts").onclick = () => cmd("options");
 $("shield").onclick = () => cmd(S.shield && S.shield.global ? "shield_site" : "shield_global");
 $("upd").onclick = () => {
   const st = S.updateState || "";
@@ -283,7 +333,7 @@ const COMMANDS = [
   ["Toggle light / dark theme", "toggle_theme", ""], ["Toggle fullscreen", "fullscreen", "F11"],
   ["Developer tools", "devtools", "F12"], ["Clear browsing history", "clear_history", ""],
   ["Clear site cache (restarts)", "clear_cache", ""], ["Restart Rust Browser", "restart", ""],
-  ["Open settings file", "open_settings", ""],
+  ["Options (all settings)", "options", "Ctrl+,"], ["Open settings file", "open_settings", ""],
 ];
 let items = [], sel = 0, hist = [], cacheInfo = null;
 function sizeMb(p) { const [n, u] = p.split(" "); return +n * (u === "GB" ? 1024 : 1); }
@@ -399,6 +449,7 @@ window.K = {
     renderShield();
     renderUpdate();
     renderManaged();
+    renderWindow();
     if ($("pal").classList.contains("on")) buildItems();
   },
   blocked(n) { if (S.shield) { S.shield.blocked = n; renderShield(); } },

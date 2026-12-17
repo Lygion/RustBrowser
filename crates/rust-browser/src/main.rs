@@ -48,6 +48,14 @@ const KEYMAP_JS: &str = include_str!("../ui/keymap.js");
 const INJECT_JS: &str = include_str!("../ui/inject.js");
 const CHROME_HTML: &str = include_str!("../ui/chrome.html");
 const NEWTAB_HTML: &str = include_str!("../ui/newtab.html");
+const OPTIONS_HTML: &str = include_str!("../ui/options.html");
+/// The Options page (all settings in one place).
+const OPTIONS_URL: &str = "rustbrowser://options";
+
+/// Pages the browser draws itself (no network, URL kept in the address bar).
+fn is_internal(url: &str) -> bool {
+    url == NEWTAB_URL || url == OPTIONS_URL
+}
 const CHANGELOG_MD: &str = include_str!("../../../CHANGELOG.md");
 
 /// Events delivered to the main thread.
@@ -138,6 +146,12 @@ struct App {
     fleet: browser_core::fleet::FleetConfig,
     /// Client mode: sends visited pages to the server.
     reporter: Option<browser_core::fleet::Reporter>,
+    /// Settings as they were at startup (for "restart to apply").
+    running_settings: Settings,
+    /// Site cache size on disk, once measured.
+    cache_used: Option<u64>,
+    /// Last maximized state sent to the UI (to swap the restore icon).
+    was_maximized: bool,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -189,18 +203,127 @@ impl App {
     // ------------------------------------------------------------ webviews
 
     fn newtab_html(&self) -> String {
-        let accent: String = self
-            .settings
-            .accent
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || "#(),.% ".contains(*c))
-            .collect();
+        let accent = self.safe_accent();
         let cfg = json!({ "theme": self.settings.theme, "dial": self.settings.speed_dial });
         // `</` can't appear inside the inline script.
         let cfg = cfg.to_string().replace("</", "<\\/");
         NEWTAB_HTML
             .replace("__ACCENT__", &accent)
             .replace("__CONFIG__", &cfg)
+    }
+
+    fn internal_html(&self, url: &str) -> Option<String> {
+        match url {
+            NEWTAB_URL => Some(self.newtab_html()),
+            OPTIONS_URL => {
+                let cfg = self.options_state().to_string().replace("</", "<\\/");
+                Some(OPTIONS_HTML.replace("__ACCENT__", &self.safe_accent()).replace("__CONFIG__", &cfg))
+            }
+            _ => None,
+        }
+    }
+
+    fn safe_accent(&self) -> String {
+        self.settings
+            .accent
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || "#(),.% ".contains(*c))
+            .collect()
+    }
+
+    /// Privacy mode: standalone setups only.
+    fn private(&self) -> bool {
+        self.fleet.mode == "standalone" && self.settings.private_mode
+    }
+
+    /// Everything the Options page shows.
+    fn options_state(&self) -> Value {
+        json!({
+            "settings": self.settings,
+            "mode": self.fleet.mode,
+            "server": self.reporter.as_ref().map(|r| r.server()).unwrap_or(""),
+            "version": updater::CURRENT,
+            "restart": self.settings.restart_changes(&self.running_settings),
+            "cache": self.cache_used.map(|b| json!({
+                "usedMb": (b as f64 / 1_048_576.0).round(),
+                "dir": self.engine.cache_dir.display().to_string(),
+            })),
+        })
+    }
+
+    /// Push the current settings to every open Options tab.
+    fn refresh_options(&self) {
+        let js = format!("window.OPT && OPT.update({})", self.options_state());
+        for t in self.tabs.tabs() {
+            if t.url == OPTIONS_URL
+                && let Some(v) = self.views.get(&t.id)
+            {
+                let _ = v.evaluate_script(&js);
+            }
+        }
+    }
+
+    /// A change made on the Options page. Only known settings are accepted,
+    /// and the result must still be a valid Settings.
+    fn set_option(&mut self, key: &str, value: Value) {
+        const ALLOWED: &[&str] = &[
+            "private_mode", "clear_site_data_on_close", "search_url", "restore_session", "theme",
+            "accent", "hardware_acceleration", "cache_size_mb", "cache_dir", "unload_idle_minutes",
+            "max_loaded_background_tabs", "block_ads", "anti_tracking", "tracking_prevention",
+            "blocking_off_sites", "check_for_updates",
+        ];
+        if !ALLOWED.contains(&key) {
+            return;
+        }
+        let mut j = serde_json::to_value(&self.settings).unwrap_or_default();
+        j[key] = value;
+        let Ok(mut new) = serde_json::from_value::<Settings>(j) else {
+            self.refresh_options();
+            return;
+        };
+        new.cache_size_mb = browser_core::cache::clamp_mb(new.cache_size_mb);
+        if !matches!(new.theme.as_str(), "dark" | "light") {
+            new.theme = "dark".into();
+        }
+        if !matches!(new.tracking_prevention.as_str(), "basic" | "balanced" | "strict") {
+            new.tracking_prevention = "balanced".into();
+        }
+        if !new.search_url.contains("{}") {
+            new.search_url = self.settings.search_url.clone();
+        }
+        let was_private = self.private();
+        self.settings = new;
+        // Settings that take effect right away.
+        self.engine.dark = self.settings.theme != "light";
+        {
+            let mut sh = self.shield.borrow_mut();
+            sh.block_ads = self.settings.block_ads;
+            sh.off_sites = self.settings.blocking_off_sites.iter().cloned().collect();
+        }
+        if self.private() && !was_private {
+            self.forget_saved_browsing();
+        }
+        let _ = self.settings.save(&self.paths.settings);
+        self.dirty = true;
+        self.history_rev += 1;
+        self.render();
+        self.refresh_options();
+    }
+
+    /// Delete the saved session and history files (privacy mode).
+    fn forget_saved_browsing(&self) {
+        let _ = std::fs::remove_file(&self.paths.session);
+        let _ = std::fs::remove_file(&self.paths.history);
+    }
+
+    fn open_options(&mut self) {
+        let existing = self.tabs.tabs().iter().find(|t| t.url == OPTIONS_URL).map(|t| t.id);
+        match existing {
+            Some(id) => self.activate(id),
+            None => {
+                self.new_tab(OPTIONS_URL, true);
+            }
+        }
     }
 
     /// Create the webview for a tab (it is hidden until activated).
@@ -211,7 +334,7 @@ impl App {
         let Some(tab) = self.tabs.get(id) else { return };
         let (url, zoom) = (tab.url.clone(), tab.zoom);
         let bounds = self.content_rect();
-        let newtab = (url == NEWTAB_URL).then(|| self.newtab_html());
+        let newtab = self.internal_html(&url);
         // Pages are drawn on white like every browser; only the new-tab page
         // (which paints its own background) uses the theme colour.
         let bg = if newtab.is_some() {
@@ -408,7 +531,7 @@ impl App {
 
     fn navigate(&mut self, id: TabId, input: &str) {
         let url = resolve_input(input, &self.settings.search_url);
-        let html = (url == NEWTAB_URL).then(|| self.newtab_html());
+        let html = self.internal_html(&url);
         if let Some(t) = self.tabs.get_mut(id) {
             t.url = url.clone();
             if html.is_some() {
@@ -655,6 +778,7 @@ impl App {
                 }
             }
             "changelog" => self.show_whats_new(false),
+            "options" => self.open_options(),
             "dashboard" => {
                 if self.fleet.is_server() {
                     ensure_server_running(&self.exe, &self.fleet);
@@ -714,6 +838,7 @@ impl App {
             "version": updater::CURRENT,
             "update": self.update.as_ref().map(|a| json!({ "version": a.version, "notes": a.notes })),
             "updateState": self.update_state,
+            "maximized": self.host.window.is_maximized(),
             "fleet": json!({
                 "mode": self.fleet.mode,
                 "server": self.reporter.as_ref().map(|r| r.server()).unwrap_or(""),
@@ -818,6 +943,28 @@ impl App {
                     let _ = v.focus();
                 }
             }
+            // Title bar: the window has no system frame, the UI draws it.
+            "win" => {
+                use tao::window::ResizeDirection as D;
+                let w = &self.host.window;
+                match m["a"].as_str().unwrap_or("") {
+                    "min" => w.set_minimized(true),
+                    "max" => w.set_maximized(!w.is_maximized()),
+                    "close" => self.exit = Some(false),
+                    "drag" => {
+                        let _ = w.drag_window();
+                    }
+                    "resize" if !w.is_maximized() => {
+                        let d = match m["d"].as_str().unwrap_or("") {
+                            "nw" => D::NorthWest,
+                            "ne" => D::NorthEast,
+                            _ => D::North,
+                        };
+                        let _ = w.drag_resize_window(d);
+                    }
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
@@ -866,6 +1013,29 @@ impl App {
                     Some("go") if self.tabs.get(id).is_some_and(|t| t.url == NEWTAB_URL) => {
                         self.navigate(id, m["q"].as_str().unwrap_or(""))
                     }
+                    // The Options page. Web pages can't change settings.
+                    Some(kind) if self.tabs.get(id).is_some_and(|t| t.url == OPTIONS_URL) => match kind {
+                        "set" => self.set_option(m["k"].as_str().unwrap_or(""), m["v"].clone()),
+                        "opt_ready" => {
+                            let dir = self.engine.cache_dir.clone();
+                            let p = self.proxy.clone();
+                            std::thread::spawn(move || {
+                                let _ = p.send_event(Ev::CacheUsage(browser_core::cache::dir_size(&dir)));
+                            });
+                        }
+                        "opt_cmd" => {
+                            let c = m["c"].as_str().unwrap_or("").to_string();
+                            if matches!(
+                                c.as_str(),
+                                "restart" | "clear_history" | "clear_cache" | "update_filters"
+                                    | "check_updates" | "changelog" | "open_settings" | "dashboard"
+                            ) {
+                                self.run(&c);
+                                self.refresh_options();
+                            }
+                        }
+                        _ => {}
+                    },
                     _ => {}
                 }
             }
@@ -901,7 +1071,7 @@ impl App {
                 // The new-tab page is inline HTML; keep showing our own URL for it.
                 let internal =
                     url.is_empty() || url.starts_with("about:") || url.starts_with("data:");
-                if !(internal && t.url == NEWTAB_URL) {
+                if !(internal && is_internal(&t.url)) {
                     t.url = url.clone();
                 }
                 if !started {
@@ -1062,7 +1232,9 @@ impl App {
             .evaluate_script(&format!("K.predictions({})", json!(list)));
     }
 
-    fn on_cache_usage(&self, used: u64) {
+    fn on_cache_usage(&mut self, used: u64) {
+        self.cache_used = Some(used);
+        self.refresh_options();
         let info = json!({
             "usedMb": (used as f64 / 1_048_576.0).round(),
             "limitMb": self.settings.cache_size_mb,
@@ -1090,6 +1262,11 @@ impl App {
 
     fn save(&mut self) {
         self.dirty = false;
+        if self.private() {
+            // Privacy mode: nothing about browsing is written to disk.
+            self.forget_saved_browsing();
+            return;
+        }
         let active = self
             .tabs
             .session()
@@ -1104,6 +1281,48 @@ impl App {
             let _ = browser_core::write_atomic(&self.paths.session, &bytes);
         }
         let _ = self.history.save(&self.paths.history);
+    }
+}
+
+/// Privacy mode keeps tabs and history only in memory. When the browser
+/// restarts itself (a settings change or an update) they are handed to the
+/// new instance through a file that it reads once and deletes.
+struct PrivateHandoff {
+    session: Session,
+    history: History,
+}
+
+impl PrivateHandoff {
+    fn path(dir: &std::path::Path) -> PathBuf {
+        dir.join("restart-handoff.json")
+    }
+
+    fn give(dir: &std::path::Path, app: &App) {
+        let active = app
+            .tabs
+            .session()
+            .iter()
+            .position(|t| Some(t.id) == app.tabs.active_id())
+            .unwrap_or(0);
+        let v = json!({
+            "session": Session { tabs: app.tabs.session(), active },
+            "history": app.history,
+        });
+        let _ = browser_core::write_atomic(&Self::path(dir), v.to_string().as_bytes());
+    }
+
+    fn take(dir: &std::path::Path, restarted: bool) -> Option<Self> {
+        let p = Self::path(dir);
+        let bytes = std::fs::read(&p).ok();
+        let _ = std::fs::remove_file(&p); // read at most once, and never left behind
+        let v: Value = serde_json::from_slice(&bytes?).ok()?;
+        if !restarted {
+            return None;
+        }
+        Some(Self {
+            session: serde_json::from_value(v["session"].clone()).ok()?,
+            history: serde_json::from_value(v["history"].clone()).ok()?,
+        })
     }
 }
 
@@ -1208,7 +1427,26 @@ fn main() -> wry::Result<()> {
         history: dir.join("history.json"),
     };
     let settings = Settings::load(&paths.settings);
-    let history = History::load(&paths.history);
+    let restarted = std::env::args().any(|a| a == "--restarted");
+    // Privacy mode (standalone only): history and tabs live in memory and
+    // are forgotten on close. A restart (settings change, update) carries
+    // them over through a one-time hand-off file.
+    let private = fleet.mode == "standalone" && settings.private_mode;
+    let mut handoff = PrivateHandoff::take(&dir, restarted);
+    if private && !restarted {
+        let _ = std::fs::remove_file(&paths.session);
+        let _ = std::fs::remove_file(&paths.history);
+        if settings.clear_site_data_on_close {
+            // Cookies and site storage live in the web profile; the site
+            // cache is a separate folder and is kept.
+            let _ = std::fs::remove_dir_all(dir.join("web"));
+        }
+    }
+    let history = match handoff.as_mut() {
+        Some(h) => std::mem::take(&mut h.history),
+        None if private => History::default(),
+        None => History::load(&paths.history),
+    };
 
     let cache_dir = browser_core::cache::resolve_dir(&settings.cache_dir);
     if clear_cache_marker().exists() {
@@ -1223,14 +1461,18 @@ fn main() -> wry::Result<()> {
         cache_dir,
         cache_bytes: browser_core::cache::clamp_mb(settings.cache_size_mb) * 1024 * 1024,
     };
-    let restarted = std::env::args().any(|a| a == "--restarted");
 
     log("settings, history and cache folder loaded");
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     log("event loop ready");
+    use tao::platform::windows::WindowBuilderExtWindows;
     let window = WindowBuilder::new()
         .with_title("Rust Browser")
+        // Tabs share the title bar with the window buttons, so the UI draws
+        // it. The shadow keeps Windows' resize borders and snap behaviour.
+        .with_decorations(false)
+        .with_undecorated_shadow(true)
         .with_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(480.0, 300.0))
         .with_visible(false)
@@ -1303,6 +1545,9 @@ fn main() -> wry::Result<()> {
         update: None,
         update_state: String::new(),
         whats_new_pending: false,
+        running_settings: settings_for_shield.clone(),
+        cache_used: None,
+        was_maximized: false,
         reporter: fleet
             .is_client()
             .then(|| browser_core::fleet::Reporter::start(&fleet, dir.join("outbox.jsonl"))),
@@ -1332,11 +1577,19 @@ fn main() -> wry::Result<()> {
         .filter(|a| !a.starts_with("--"))
         .collect();
     let mut first = None;
-    if args.is_empty() && app.settings.restore_session {
-        let saved: Session = std::fs::read(&app.paths.session)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+    let saved: Option<Session> = match handoff {
+        Some(h) => Some(h.session),
+        None if app.private() || !app.settings.restore_session => None,
+        None => Some(
+            std::fs::read(&app.paths.session)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default(),
+        ),
+    };
+    if args.is_empty()
+        && let Some(saved) = saved
+    {
         let n = saved.tabs.len();
         app.tabs.restore(saved.tabs, now_ms());
         first = app.tabs.nth(saved.active.min(n.saturating_sub(1)));
@@ -1409,6 +1662,12 @@ fn main() -> wry::Result<()> {
                     app.size = (l.width, l.height);
                     app.layout();
                 }
+                // Swap the maximize / restore button.
+                let max = app.host.window.is_maximized();
+                if max != app.was_maximized {
+                    app.was_maximized = max;
+                    app.render();
+                }
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -1418,6 +1677,9 @@ fn main() -> wry::Result<()> {
         }
         if let Some(restart) = app.exit.take() {
             app.save();
+            if restart && app.private() {
+                PrivateHandoff::give(&browser_core::data_dir(), &app);
+            }
             app.views.clear();
             app.host.window.set_visible(false);
             if restart {
