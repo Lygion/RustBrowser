@@ -284,12 +284,31 @@ impl App {
 
     fn newtab_html(&self) -> String {
         let accent = self.safe_accent();
-        let cfg = json!({ "theme": self.settings.theme, "dial": self.settings.speed_dial });
+        let cfg = json!({ "theme": self.settings.theme, "dial": self.speed_dial() });
         // `</` can't appear inside the inline script.
         let cfg = cfg.to_string().replace("</", "<\\/");
         NEWTAB_HTML
             .replace("__ACCENT__", &accent)
             .replace("__CONFIG__", &cfg)
+    }
+
+    /// New-tab shortcuts: your most visited sites, topped up with the
+    /// defaults. Privacy mode keeps the defaults (history is forgotten).
+    fn speed_dial(&self) -> Vec<(String, String)> {
+        if self.private() {
+            return self.settings.speed_dial.clone();
+        }
+        let mut dial = self.history.top_sites(8);
+        let host = |u: &str| browser_core::prewarm::clean_host(u).unwrap_or_default();
+        for (t, u) in &self.settings.speed_dial {
+            if dial.len() >= 8 {
+                break;
+            }
+            if !dial.iter().any(|(_, d)| host(d) == host(u)) {
+                dial.push((t.clone(), u.clone()));
+            }
+        }
+        dial
     }
 
     fn internal_html(&self, url: &str) -> Option<String> {

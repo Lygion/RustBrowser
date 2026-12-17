@@ -86,6 +86,40 @@ impl History {
         self.entries.len() != n
     }
 
+    /// Your most visited sites, for the new-tab shortcuts: (name, address
+    /// of the site's home page), most visits first. A site needs two visits.
+    pub fn top_sites(&self, n: usize) -> Vec<(String, String)> {
+        use std::collections::HashMap;
+        // host -> (visits, scheme, home page title)
+        let mut sites: HashMap<String, (u32, String, String)> = HashMap::new();
+        for e in &self.entries {
+            let Some((scheme, rest)) = e.url.split_once("://") else { continue };
+            if scheme != "https" && scheme != "http" {
+                continue;
+            }
+            let host = rest.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
+            let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+            if host.is_empty() || host.contains('@') {
+                continue;
+            }
+            let path = &rest[rest.find('/').unwrap_or(rest.len())..];
+            let s = sites.entry(host).or_insert((0, scheme.to_string(), String::new()));
+            s.0 += e.visits;
+            if (path.is_empty() || path == "/") && !e.title.trim().is_empty() {
+                s.2 = e.title.trim().to_string();
+            }
+        }
+        let mut list: Vec<_> = sites.into_iter().filter(|(_, s)| s.0 >= 2).collect();
+        list.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
+        list.into_iter()
+            .take(n)
+            .map(|(host, (_, scheme, title))| {
+                let name = if title.is_empty() || title.chars().count() > 28 { site_name(&host) } else { title };
+                (name, format!("{scheme}://{host}/"))
+            })
+            .collect()
+    }
+
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
@@ -104,6 +138,18 @@ impl History {
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         crate::write_atomic(path, &serde_json::to_vec(self)?)
     }
+}
+
+/// "kanban.lucidrainstudios.com" -> "Lucidrainstudios", "github.com" -> "Github".
+fn site_name(host: &str) -> String {
+    let labels: Vec<&str> = host.split('.').collect();
+    let main = match labels.len() {
+        0 | 1 => host,
+        n if n >= 3 && labels[n - 2].len() <= 3 && labels[n - 1].len() == 2 => labels[n - 3], // example.co.za
+        n => labels[n - 2],
+    };
+    let mut c = main.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -144,5 +190,22 @@ mod tests {
         h.visit("rustbrowser://newtab", 0);
         h.visit("about:blank", 0);
         assert!(h.search("", 10, 0).is_empty());
+    }
+
+    #[test]
+    fn top_sites_by_visits() {
+        let mut h = History::default();
+        for _ in 0..3 {
+            h.visit("https://kanban.lucidrainstudios.com/cards/1", 0);
+        }
+        h.visit("https://www.github.com/", 0);
+        h.set_title("https://www.github.com/", "GitHub");
+        h.visit("https://github.com/x/y", 0);
+        h.visit("https://once.com/", 0);
+        let top = h.top_sites(8);
+        assert_eq!(top[0], ("Lucidrainstudios".into(), "https://kanban.lucidrainstudios.com/".into()));
+        assert_eq!(top[1], ("GitHub".into(), "https://github.com/".into()));
+        assert_eq!(top.len(), 2, "one visit isn't enough");
+        assert_eq!(site_name("shop.example.co.za"), "Example");
     }
 }
