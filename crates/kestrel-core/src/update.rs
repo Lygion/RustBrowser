@@ -89,7 +89,7 @@ pub fn pick_update(release_json: &str, current: &str, asset: &str) -> Option<Ava
         url: a.browser_download_url.clone(),
         sha256_url,
         sha256,
-        notes: r.body.unwrap_or_default().chars().take(400).collect(),
+        notes: r.body.unwrap_or_default().chars().take(20_000).collect(),
     })
 }
 

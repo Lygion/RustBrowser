@@ -21,6 +21,13 @@ jobs:
         run: |
           v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "Tag ${GITHUB_REF_NAME} != Cargo.toml v$v"; exit 1; }
+      - name: Changelog section for this version (required)
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" '/^## /{ if (on) exit; split($2,a," "); on = (a[1]==v || $2==v); next } on' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then echo "CHANGELOG.md has no section for $v"; exit 1; fi
+          cat notes.md
       - run: cargo test
       - run: cargo build --release
       - name: Package
@@ -36,6 +43,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cp CHANGELOG.md dist/CHANGELOG.md
           gh release create "$GITHUB_REF_NAME" \
-            dist/kestrel.exe dist/kestrel.exe.sha256 dist/WebView2Loader.dll dist/kestrel-windows-x64.zip \
-            --title "Kestrel ${GITHUB_REF_NAME#v}" --generate-notes
+            dist/kestrel.exe dist/kestrel.exe.sha256 dist/WebView2Loader.dll dist/kestrel-windows-x64.zip dist/CHANGELOG.md \
+            --title "Kestrel ${GITHUB_REF_NAME#v}" --notes-file notes.md

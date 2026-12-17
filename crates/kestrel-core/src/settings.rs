@@ -37,6 +37,8 @@ pub struct Settings {
     pub blocking_off_sites: Vec<String>,
     /// Check GitHub for a new release when Kestrel opens.
     pub check_for_updates: bool,
+    /// Last version whose "what's new" was shown (set automatically).
+    pub last_seen_version: String,
     /// GitHub repo to update from ("owner/name"). Empty = the one built in.
     pub update_repo: String,
     /// Shortcuts on the new-tab page: (title, url).
@@ -56,6 +58,7 @@ impl Default for Settings {
             cache_dir: String::new(),
             check_for_updates: true,
             update_repo: String::new(),
+            last_seen_version: String::new(),
             block_ads: true,
             anti_tracking: true,
             tracking_prevention: "balanced".into(),

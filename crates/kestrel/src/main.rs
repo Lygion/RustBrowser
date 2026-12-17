@@ -40,6 +40,7 @@ const KEYMAP_JS: &str = include_str!("../ui/keymap.js");
 const INJECT_JS: &str = include_str!("../ui/inject.js");
 const CHROME_HTML: &str = include_str!("../ui/chrome.html");
 const NEWTAB_HTML: &str = include_str!("../ui/newtab.html");
+const CHANGELOG_MD: &str = include_str!("../../../CHANGELOG.md");
 
 /// Events delivered to the main thread.
 #[derive(Debug)]
@@ -117,6 +118,8 @@ struct App {
     update: Option<kestrel_core::update::Available>,
     /// "available" | "installing" | "error: ..." (shown in the toolbar).
     update_state: String,
+    /// Show "What's new" once the UI is ready (first start after an update).
+    whats_new_pending: bool,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -570,6 +573,18 @@ impl App {
             }
             "update_filters" => self.update_filters(),
             "check_updates" => self.check_updates(true),
+            "show_update" => {
+                if let Some(a) = &self.update {
+                    let c = json!({
+                        "title": format!("Kestrel {} is available", a.version),
+                        "sub": format!("You have {}. Here's what changes:", updater::CURRENT),
+                        "md": a.notes, "mode": "update",
+                    });
+                    let _ = self.chrome.focus();
+                    let _ = self.chrome.evaluate_script(&format!("K.changelog({c})"));
+                }
+            }
+            "changelog" => self.show_whats_new(false),
             "install_update" => self.install_update(),
             "clear_history" => {
                 self.history.clear();
@@ -638,6 +653,9 @@ impl App {
                 self.host.window.set_visible(true);
                 self.chrome_ready = true;
                 self.render();
+                if std::mem::take(&mut self.whats_new_pending) {
+                    self.show_whats_new(true);
+                }
                 self.send_predictions();
             }
             "cmd" => self.run(m["c"].as_str().unwrap_or("")),
@@ -852,6 +870,23 @@ impl App {
             }
         }
         self.render();
+    }
+
+    /// `after_update`: the first start of a new version ("What's new").
+    fn show_whats_new(&self, after_update: bool) {
+        let v = updater::CURRENT;
+        let (title, sub, md) = if after_update {
+            (
+                format!("Updated to Kestrel {v}"),
+                "Here's what's new in this version.".to_string(),
+                kestrel_core::changelog::section(CHANGELOG_MD, v).unwrap_or_default(),
+            )
+        } else {
+            (format!("Kestrel {v}"), "Changelog".to_string(), kestrel_core::changelog::from(CHANGELOG_MD, v))
+        };
+        let c = json!({ "title": title, "sub": sub, "md": md, "mode": "info" });
+        let _ = self.chrome.focus();
+        let _ = self.chrome.evaluate_script(&format!("K.changelog({c})"));
     }
 
     fn install_update(&mut self) {
@@ -1112,7 +1147,15 @@ fn main() -> wry::Result<()> {
         exe: exe_path.clone(),
         update: None,
         update_state: String::new(),
+        whats_new_pending: false,
     };
+    // First start of a new version: show what's new once. (Not on a brand
+    // new install, which has no settings file yet.)
+    if app.settings.last_seen_version != updater::CURRENT {
+        app.whats_new_pending = app.paths.settings.exists();
+        app.settings.last_seen_version = updater::CURRENT.to_string();
+        let _ = app.settings.save(&app.paths.settings);
+    }
     if app.settings.check_for_updates {
         app.check_updates(false);
     }

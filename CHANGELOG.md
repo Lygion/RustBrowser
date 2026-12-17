@@ -1,0 +1,37 @@
+# Changelog
+
+Every release has a section here. The release workflow refuses to publish a
+version without one, and Kestrel shows it before and after updating.
+
+## 0.3.0 - 2026-12-17
+
+### New
+- **Changelog pop-up.** When an update is available, clicking "Update to vX" first shows what's new in that version, with **Update and restart** or **Later**.
+- **What's new after updating.** The first time a new version opens, it shows its changelog once.
+- **Changelog any time:** `Ctrl+K` → "Changelog / what's new".
+
+### Changed
+- Every release on GitHub now carries its changelog as the release notes.
+
+## 0.2.0 - 2026-12-17
+
+### New
+- **Automatic updates.** Kestrel checks GitHub for a new release each time it opens and offers **Update to vX** in the toolbar. Downloads are verified with SHA-256 before they're installed; your tabs are kept across the restart.
+- **Built-in ad and tracker blocker (Shield)** using EasyList and EasyPrivacy, with a per-site off switch and a blocked counter.
+- **Anti-tracking:** Edge tracking prevention, Global Privacy Control, and tracking tags (`utm_`, `fbclid`, `gclid`, ...) stripped from links.
+- **Site cache** next to `kestrel.exe` with a size you choose (`Ctrl+K` → `cache 4gb`).
+- **Hardware acceleration** (GPU rasterization, zero-copy, GPU video decode).
+- **Address bar prediction** from your most-visited sites and popular sites.
+
+### Changed
+- Faster startup: one shared engine for all tabs, and no white flash.
+- Background tabs unload sooner (after 10 idle minutes, or beyond 4 loaded), but never while playing audio.
+- Back/Forward restore pages instantly from memory.
+
+### Fixed
+- Tabs couldn't be closed: the × button lost clicks, and right-click silently pinned tabs (which hid ×). Pinned tabs now show a × on hover and unpin on double-click.
+- Closing the last tab now closes the window.
+
+## 0.1.0 - 2026-12-16
+
+- First version: tabs, address bar, quick switcher (`Ctrl+K`), keyboard shortcuts, session restore, history, automatic unloading of idle tabs, dark/light theme.

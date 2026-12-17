@@ -158,8 +158,15 @@ own content-filter API); cosmetic hiding works there.
 * Settings: `"check_for_updates": true`, `"update_repo": ""` (empty = the repo
   the build came from, set by `KESTREL_UPDATE_REPO` at build time).
 
-To release: bump `version` in `Cargo.toml`, commit, then
-`git tag v0.3.0 && git push origin v0.3.0`.
+Every release needs a section in [CHANGELOG.md](CHANGELOG.md) (`## 0.3.0 - date`).
+The release workflow refuses to publish without one, and uses it as the
+release notes. Kestrel shows that changelog **before** an update (clicking
+"Update to vX" opens it, with *Update and restart* / *Later*) and **after**
+one (a "What's new" pop-up on the first start of the new version).
+`Ctrl+K` → "Changelog / what's new" shows it any time.
+
+To release: bump `version` in `Cargo.toml`, add its CHANGELOG section,
+commit, then `git tag v0.3.0 && git push origin v0.3.0`.
 
 ## Run it (other platforms)
 

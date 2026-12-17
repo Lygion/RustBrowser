@@ -4,6 +4,7 @@
 //! so it is fast to compile and fully unit-testable. The `kestrel` binary
 //! crate wires it to the window and the webviews.
 
+pub mod changelog;
 pub mod history;
 pub mod memory;
 pub mod omnibox;

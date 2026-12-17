@@ -56,6 +56,21 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 .it .l{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .it .u{color:var(--mut);font-size:11px;max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 body.fs #bar{display:none}
+#cl{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:5}
+#cl.on{display:block}
+#clbox{width:min(620px,92vw);max-height:76vh;margin:70px auto 0;display:flex;flex-direction:column;background:var(--bar);border:1px solid var(--line);border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.5);overflow:hidden;user-select:text;-webkit-user-select:text}
+#clhead{padding:18px 22px 10px}
+#clhead h1{margin:0;font-size:18px}
+#clhead div{color:var(--mut);font-size:12px;margin-top:4px}
+#clbody{padding:4px 22px 12px;overflow:auto;font-size:13.5px;line-height:1.55}
+#clbody h2{font-size:15px;margin:18px 0 4px;color:var(--acc)}
+#clbody h3{font-size:12px;margin:14px 0 4px;text-transform:uppercase;letter-spacing:.08em;color:var(--mut)}
+#clbody ul{margin:4px 0;padding-left:20px}
+#clbody li{margin:3px 0}
+#clbody code{font:12px ui-monospace,monospace;background:var(--tab);padding:1px 5px;border-radius:4px}
+#clfoot{display:flex;gap:8px;justify-content:flex-end;padding:12px 22px;border-top:1px solid var(--line)}
+#clfoot button{height:32px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--tab);color:var(--fg);font-size:13px}
+#clfoot button.primary{background:var(--acc);border-color:var(--acc);color:#0b0d10;font-weight:600}
 </style></head>
 <body>
 <div id="bar">
@@ -71,6 +86,7 @@ body.fs #bar{display:none}
     <button class="b" id="menu" title="Everything (Ctrl+K)">&#8943;</button>
   </div>
 </div>
+<div id="cl"><div id="clbox"><div id="clhead"><h1 id="clt"></h1><div id="cls"></div></div><div id="clbody"></div><div id="clfoot"><button id="cllater">Later</button><button id="clgo" class="primary">Update and restart</button></div></div></div>
 <div id="pal"><div id="pbox"><input id="pq" placeholder="Switch tab, search history, run a command… (try: cache 2gb)" spellcheck="false" autocomplete="off"><div id="pl"></div></div></div>
 <script>
 window.addEventListener("error", (e) => { try { window.ipc.postMessage(JSON.stringify({ t: "jserr", m: String(e.message) + " @" + e.lineno })); } catch (_) {} });
@@ -210,7 +226,7 @@ $("menu").onclick = () => K.openPalette();
 $("shield").onclick = () => cmd(S.shield && S.shield.global ? "shield_site" : "shield_global");
 $("upd").onclick = () => {
   const st = S.updateState || "";
-  if (st === "available") cmd("install_update");
+  if (st === "available") cmd("show_update");
   else if (st.startsWith("error") || st.startsWith("latest")) { S.updateState = ""; renderUpdate(); }
 };
 function renderUpdate() {
@@ -267,6 +283,7 @@ function buildItems() {
     ["Strict tracking prevention: " + (sh.strict ? "ON, back to balanced" : "OFF, turn on") + " (restarts) privacy", "tracking_strict", ""],
     ["Update ad & tracker filter lists now adblock shield", "update_filters", ""],
     ["Check for Kestrel updates (version " + (S.version || "") + ") privacy", "check_updates", ""],
+    ["Changelog / what's new privacy", "changelog", ""],
   ];
   if (sh.site && sh.global) shieldCmds.push([(sh.siteOff ? "Turn blocking back on for " : "Allow ads on ") + sh.site + " adblock shield", "shield_site", ""]);
   for (const [l, c, sc] of [...COMMANDS, ...shieldCmds]) if (q && scoreMatch(q, l))
@@ -309,6 +326,34 @@ $("pq").addEventListener("keydown", (e) => {
 });
 $("pal").addEventListener("mousedown", (e) => { if (e.target.id === "pal") { K.closePalette(); send({ t: "focus_page" }); } });
 
+// ---------- changelog pop-up ----------
+function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+function inline(t) { return esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>"); }
+function md(text) {
+  let html = "", list = false;
+  for (const raw of (text || "").split("\n")) {
+    const l = raw.trimEnd();
+    const item = l.match(/^\s*[-*]\s+(.*)/);
+    if (item) { if (!list) { html += "<ul>"; list = true; } html += "<li>" + inline(item[1]) + "</li>"; continue; }
+    if (list) { html += "</ul>"; list = false; }
+    if (/^#\s/.test(l)) continue;
+    else if (/^##\s/.test(l)) html += "<h2>" + inline(l.slice(3)) + "</h2>";
+    else if (/^###\s/.test(l)) html += "<h3>" + inline(l.slice(4)) + "</h3>";
+    else if (l.trim()) html += "<p>" + inline(l) + "</p>";
+  }
+  return html + (list ? "</ul>" : "");
+}
+let clOpen = false;
+function closeChangelog() {
+  if (!clOpen) return;
+  clOpen = false; $("cl").classList.remove("on");
+  send({ t: "palette", open: false }); send({ t: "focus_page" });
+}
+$("cllater").onclick = closeChangelog;
+$("clgo").onclick = () => { closeChangelog(); cmd("install_update"); };
+$("cl").addEventListener("mousedown", (e) => { if (e.target.id === "cl") closeChangelog(); });
+window.addEventListener("keydown", (e) => { if (clOpen && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeChangelog(); } }, true);
+
 // ---------- global keys inside the chrome ----------
 window.addEventListener("keydown", (e) => {
   if ($("pal").classList.contains("on") && (e.key === "Escape")) return;
@@ -346,6 +391,19 @@ window.K = {
   hist(list) { hist = list; buildItems(); },
   predictions(list) { PRED = list; },
   cacheInfo(info) { cacheInfo = info; if ($("pal").classList.contains("on")) buildItems(); },
+  // {title, sub, md, mode: "update" | "info"}
+  changelog(c) {
+    if ($("pal").classList.contains("on")) K.closePalette();
+    $("clt").textContent = c.title; $("cls").textContent = c.sub || "";
+    $("clbody").innerHTML = md(c.md) || "<p>No changelog was published for this version.</p>";
+    $("clbody").scrollTop = 0;
+    const upd = c.mode === "update";
+    $("clgo").style.display = upd ? "" : "none";
+    $("cllater").textContent = upd ? "Later" : "Close";
+    clOpen = true; $("cl").classList.add("on");
+    send({ t: "palette", open: true });
+    setTimeout(() => (upd ? $("clgo") : $("cllater")).focus(), 0);
+  },
   fullscreen(on) { document.body.classList.toggle("fs", on); },
 };
 // Never let a dropped link or file navigate the browser UI itself.
