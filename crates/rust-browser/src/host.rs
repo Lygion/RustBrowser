@@ -92,7 +92,8 @@ impl EngineOptions {
         let mut a = String::from("--disable-features=msWebOOUI,msPdfOOUI");
         // Back/forward cache: Back and Forward restore the page from memory
         // instantly instead of reloading it.
-        a.push_str(" --enable-features=BackForwardCache");
+        // HTTP/3 (QUIC) for sites that offer it (also Edge's default).
+        a.push_str(" --enable-features=BackForwardCache --enable-quic");
         if self.gpu {
             // Rasterize pages on the GPU and hand tiles straight to the
             // compositor without a CPU copy; decode video on the GPU.

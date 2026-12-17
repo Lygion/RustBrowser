@@ -286,6 +286,16 @@ function predict(v) {
   for (const c of PRED) if (c.length > t.length && c.startsWith(t)) return c;
   return null;
 }
+// While typing, look up the predicted site's address in the background so
+// it is ready when Enter is pressed.
+let warmT = 0, warmed = "";
+function prewarm(v) {
+  const h = predict(v) || bare(v).split("/")[0];
+  if (!h || !h.includes(".") || h === warmed) return;
+  clearTimeout(warmT);
+  warmT = setTimeout(() => { warmed = h; send({ t: "prewarm", host: h }); }, 150);
+}
+url.addEventListener("input", () => prewarm(url.value));
 url.addEventListener("input", (e) => {
   // Only complete while typing forward, never after a delete or paste.
   if (e.inputType !== "insertText") return;

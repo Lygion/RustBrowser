@@ -9,6 +9,11 @@ version without one, and Rust Browser shows it before and after updating.
 - **Feedback button.** A speech-bubble button next to minimize, maximize and close lets you **report a bug** or **suggest something**. Write a summary and details, then "Continue on GitHub" opens a filled-in issue on the Rust Browser repository (labelled bug or enhancement) for you to check and submit. Version and setup type are added unless you untick it; no history or personal data is sent.
 - **History page.** `Ctrl+H`, or `Ctrl+K` → "History": everything you've visited, newest first and grouped by day, with search. Click to open (`Ctrl`+click or middle-click for a new tab), remove single pages with ×, or clear it all. In privacy mode it shows a reminder that history is forgotten on close.
 
+### Faster
+- **Sites are looked up while you type.** When the address bar predicts a site, its address is resolved in the background, so the DNS wait is already done when you press Enter. Your most visited sites are looked up the same way when the browser starts.
+- **The window appears instantly** in your theme colour while the engine starts inside it, instead of staying hidden until everything is ready.
+- **HTTP/3 (QUIC)** is switched on explicitly for sites that support it.
+
 ## 0.5.0 - 2026-12-17
 
 ### New

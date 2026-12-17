@@ -155,6 +155,8 @@ struct App {
     cache_used: Option<u64>,
     /// Last maximized state sent to the UI (to swap the restore icon).
     was_maximized: bool,
+    /// Resolves predicted sites' addresses ahead of navigation.
+    prewarm: browser_core::prewarm::Prewarmer,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -992,6 +994,8 @@ impl App {
                     let _ = v.focus();
                 }
             }
+            // The address bar predicts a site: look its address up now.
+            "prewarm" => self.prewarm.warm(m["host"].as_str().unwrap_or("")),
             "feedback" => self.feedback(
                 m["kind"].as_str().unwrap_or("bug"),
                 m["title"].as_str().unwrap_or(""),
@@ -1560,7 +1564,10 @@ fn main() -> wry::Result<()> {
         .with_undecorated_shadow(true)
         .with_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(480.0, 300.0))
-        .with_visible(false)
+        // Shown at once, painted in the theme colour, so the window appears
+        // instantly while the engine starts in it.
+        .with_visible(true)
+        .with_background_color(bg_color(&settings.theme))
         .with_window_icon(
             tao::window::Icon::from_rgba(include_bytes!("../assets/icon-64.rgba").to_vec(), 64, 64)
                 .ok(),
@@ -1633,6 +1640,7 @@ fn main() -> wry::Result<()> {
         running_settings: settings_for_shield.clone(),
         cache_used: None,
         was_maximized: false,
+        prewarm: browser_core::prewarm::Prewarmer::new(),
         reporter: fleet
             .is_client()
             .then(|| browser_core::fleet::Reporter::start(&fleet, dir.join("outbox.jsonl"))),
@@ -1640,6 +1648,26 @@ fn main() -> wry::Result<()> {
     };
     if app.fleet.is_server() {
         ensure_server_running(&app.exe, &app.fleet);
+    }
+    // Your most visited sites: resolve their addresses in the background
+    // so the first visit of the session skips the DNS wait.
+    {
+        let mut top: Vec<_> = app.history.entries().iter().collect();
+        top.sort_by_key(|e| std::cmp::Reverse(e.visits));
+        let mut hosts: Vec<String> = Vec::new();
+        for e in top {
+            if let Some(h) = browser_core::prewarm::clean_host(&e.url)
+                && !hosts.contains(&h)
+            {
+                hosts.push(h);
+            }
+            if hosts.len() >= 8 {
+                break;
+            }
+        }
+        for h in hosts {
+            app.prewarm.warm(&h);
+        }
     }
     // First start of a new version: show what's new once. (Not on a brand
     // new install, which has no settings file yet.)

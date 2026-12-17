@@ -11,6 +11,7 @@ pub mod history;
 pub mod memory;
 pub mod omnibox;
 pub mod popular;
+pub mod prewarm;
 pub mod privacy;
 pub mod cache;
 pub mod settings;
