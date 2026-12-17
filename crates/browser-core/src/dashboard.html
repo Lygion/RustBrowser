@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rust Browser Server</title>
+<style>
+  :root { --bg:#0f1115; --panel:#161a21; --line:#252b35; --text:#e6e8ec; --dim:#8b93a1; --accent:#e8743b; --ok:#3fb950; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 "Segoe UI", system-ui, sans-serif; background:var(--bg); color:var(--text); height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:baseline; gap:12px; padding:14px 20px; border-bottom:1px solid var(--line); }
+  header h1 { margin:0; font-size:18px; letter-spacing:.04em; }
+  header h1 span { color:var(--accent); }
+  header small { color:var(--dim); }
+  main { flex:1; display:flex; min-height:0; }
+  aside { width:300px; border-right:1px solid var(--line); overflow:auto; }
+  .client { padding:10px 16px; border-bottom:1px solid var(--line); cursor:pointer; }
+  .client:hover { background:var(--panel); }
+  .client.sel { background:var(--panel); box-shadow: inset 3px 0 var(--accent); }
+  .client b { display:flex; align-items:center; gap:8px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#555; flex:none; }
+  .dot.on { background:var(--ok); }
+  .client div { color:var(--dim); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  section { flex:1; display:flex; flex-direction:column; min-width:0; }
+  .bar { display:flex; gap:10px; padding:12px 20px; border-bottom:1px solid var(--line); align-items:center; }
+  .bar input { flex:1; background:var(--panel); border:1px solid var(--line); color:var(--text); border-radius:8px; padding:8px 12px; font:inherit; }
+  .bar span { color:var(--dim); white-space:nowrap; }
+  .list { flex:1; overflow:auto; }
+  table { width:100%; border-collapse:collapse; }
+  td { padding:7px 20px; border-bottom:1px solid var(--line); vertical-align:top; }
+  td.t { color:var(--dim); white-space:nowrap; width:1%; }
+  td.c { white-space:nowrap; width:1%; }
+  td a { color:var(--text); text-decoration:none; }
+  td a:hover { color:var(--accent); }
+  td .u { color:var(--dim); font-size:12px; word-break:break-all; }
+  .empty { padding:40px; color:var(--dim); text-align:center; }
+</style>
+</head>
+<body>
+<header><h1>RUST BROWSER <span>SERVER</span></h1><small>Browsing history reported by client browsers · By Lygion</small></header>
+<main>
+  <aside id="clients"></aside>
+  <section>
+    <div class="bar"><input id="q" placeholder="Search URLs and titles" autocomplete="off"><span id="count"></span></div>
+    <div class="list"><table id="hist"></table></div>
+  </section>
+</main>
+<script>
+let sel = "", timer = 0;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const when = ms => ms ? new Date(ms).toLocaleString() : "never";
+const ago = (now, ms) => { if (!ms) return "never"; const s = Math.max(0, (now - ms) / 1000);
+  return s < 90 ? "just now" : s < 5400 ? Math.round(s/60) + " min ago" : s < 129600 ? Math.round(s/3600) + " h ago" : Math.round(s/86400) + " days ago"; };
+
+async function clients() {
+  const r = await (await fetch("/api/clients")).json();
+  const all = r.clients.reduce((n, c) => n + c.visits, 0);
+  let h = `<div class="client ${sel === "" ? "sel" : ""}" data-c=""><b>All clients</b><div>${r.clients.length} clients · ${all} visits</div></div>`;
+  for (const c of r.clients) {
+    const on = r.now - c.last_seen_ms < 150000;
+    h += `<div class="client ${sel === c.client ? "sel" : ""}" data-c="${esc(c.client)}">
+      <b><i class="dot ${on ? "on" : ""}"></i>${esc(c.client)}${c.user ? " · " + esc(c.user) : ""}</b>
+      <div>${c.visits} visits · ${on ? "online" : "seen " + ago(r.now, Math.max(c.last_seen_ms, c.last_visit_ms))}</div>
+      <div>${esc(c.last_url)}</div></div>`;
+  }
+  if (!r.clients.length) h += `<div class="empty">No clients yet. Install Rust Browser as a Client on another PC and point it at this computer.</div>`;
+  document.getElementById("clients").innerHTML = h;
+}
+
+async function history() {
+  const p = new URLSearchParams({ client: sel, q: document.getElementById("q").value, limit: 1000 });
+  const rows = await (await fetch("/api/history?" + p)).json();
+  document.getElementById("count").textContent = rows.length >= 1000 ? "latest 1000" : rows.length + " visits";
+  document.getElementById("hist").innerHTML = rows.length ? rows.map(v => `<tr>
+      <td class="t">${esc(when(v.ms))}</td>
+      ${sel ? "" : `<td class="c">${esc(v.client)}</td>`}
+      <td><a href="${esc(v.url)}" target="_blank" rel="noreferrer">${esc(v.title || v.url)}</a><div class="u">${esc(v.url)}</div></td></tr>`).join("")
+    : `<tr><td class="empty">No history${sel ? " for this client" : ""} yet.</td></tr>`;
+}
+
+function refresh() { clients().catch(() => {}); history().catch(() => {}); }
+document.getElementById("clients").addEventListener("click", e => {
+  const el = e.target.closest(".client"); if (!el) return;
+  sel = el.dataset.c; refresh();
+});
+document.getElementById("q").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(history, 200); });
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

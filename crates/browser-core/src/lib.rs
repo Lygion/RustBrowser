@@ -5,6 +5,7 @@
 //! crate wires it to the window and the webviews.
 
 pub mod changelog;
+pub mod fleet;
 pub mod history;
 pub mod memory;
 pub mod omnibox;

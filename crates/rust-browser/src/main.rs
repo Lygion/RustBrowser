@@ -134,6 +134,10 @@ struct App {
     update_state: String,
     /// Show "What's new" once the UI is ready (first start after an update).
     whats_new_pending: bool,
+    /// Standalone / client / server, from the installer's mode.json.
+    fleet: browser_core::fleet::FleetConfig,
+    /// Client mode: sends visited pages to the server.
+    reporter: Option<browser_core::fleet::Reporter>,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -651,6 +655,13 @@ impl App {
                 }
             }
             "changelog" => self.show_whats_new(false),
+            "dashboard" => {
+                if self.fleet.is_server() {
+                    ensure_server_running(&self.exe, &self.fleet);
+                    let url = self.fleet.dashboard_url();
+                    self.new_tab(&url, true);
+                }
+            }
             "install_update" => self.install_update(),
             "clear_history" => {
                 self.history.clear();
@@ -703,6 +714,11 @@ impl App {
             "version": updater::CURRENT,
             "update": self.update.as_ref().map(|a| json!({ "version": a.version, "notes": a.notes })),
             "updateState": self.update_state,
+            "fleet": json!({
+                "mode": self.fleet.mode,
+                "server": self.reporter.as_ref().map(|r| r.server()).unwrap_or(""),
+                "connected": self.reporter.as_ref().is_some_and(|r| r.connected()),
+            }),
         });
         log(&format!(
             "render: {} tabs, active {:?}",
@@ -895,6 +911,9 @@ impl App {
                     ));
                 }
                 if !started && !internal {
+                    if let Some(r) = &self.reporter {
+                        r.report(&url, &t.title, now_ms());
+                    }
                     self.history.visit(&url, now_ms());
                     self.history_rev += 1;
                 }
@@ -1153,12 +1172,35 @@ fn open_with_os(path: &std::path::Path) {
     }
 }
 
+/// Server mode: start the background collector unless it is already running.
+fn ensure_server_running(exe: &std::path::Path, fleet: &browser_core::fleet::FleetConfig) {
+    if !browser_core::fleet::server_running(fleet.port) {
+        let _ = std::process::Command::new(exe).arg("--server").spawn();
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
+/// `RustBrowser.exe --server`: the collector and dashboard, no window. Started
+/// at sign-in on the server PC (and by the browser if it isn't running).
+fn run_server(fleet: &browser_core::fleet::FleetConfig) {
+    let store = browser_core::data_dir().join("server").join("visits.jsonl");
+    log(&format!("server: listening on port {}", fleet.port));
+    if let Err(e) = browser_core::fleet::serve(fleet.port, fleet.key.clone(), store) {
+        log(&format!("server: could not listen on port {}: {e}", fleet.port));
+    }
+}
+
 fn main() -> wry::Result<()> {
     let _ = START.set(std::time::Instant::now());
     init_log();
     let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("RustBrowser.exe"));
-    updater::cleanup(&exe_path);
     log(&format!("start {:?}", std::env::args().collect::<Vec<_>>()));
+    let fleet = browser_core::fleet::FleetConfig::load(&browser_core::fleet::FleetConfig::path_for_exe(&exe_path));
+    if std::env::args().any(|a| a == "--server") {
+        run_server(&fleet);
+        return Ok(());
+    }
+    updater::cleanup(&exe_path);
     let dir = browser_core::data_dir();
     let paths = Paths {
         settings: dir.join("settings.json"),
@@ -1261,7 +1303,14 @@ fn main() -> wry::Result<()> {
         update: None,
         update_state: String::new(),
         whats_new_pending: false,
+        reporter: fleet
+            .is_client()
+            .then(|| browser_core::fleet::Reporter::start(&fleet, dir.join("outbox.jsonl"))),
+        fleet,
     };
+    if app.fleet.is_server() {
+        ensure_server_running(&app.exe, &app.fleet);
+    }
     // First start of a new version: show what's new once. (Not on a brand
     // new install, which has no settings file yet.)
     if app.settings.last_seen_version != updater::CURRENT {

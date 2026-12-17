@@ -46,6 +46,37 @@ jobs:
           if (Test-Path "$dir\RustBrowser.exe") { throw "exe still there after uninstall" }
           if (Test-Path $key) { throw "uninstall entry still there" }
           "installer OK"
+      - name: Installer smoke test (server and client setups)
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\Rust Browser"
+          $silent = '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
+          # Server: writes mode.json, starts the collector, adds the sign-in shortcut.
+          Start-Process dist\RustBrowser-Setup.exe -ArgumentList ($silent + '/MODE=server','/PORT=8799','/KEY=ci-test-key-123','/FIREWALL=0') -Wait
+          Get-Content "$dir\mode.json"
+          if ((Get-Content "$dir\mode.json" -Raw) -notmatch '"mode":"server","port":8799,"key":"ci-test-key-123"') { throw "bad server mode.json" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\Rust Browser Server.lnk")) { throw "no startup shortcut" }
+          for ($i = 0; $i -lt 20; $i++) { try { $p = Invoke-RestMethod http://127.0.0.1:8799/api/ping; break } catch { Start-Sleep 1 } }
+          if ($p -ne 'rust-browser-server') { throw "server not answering: $p" }
+          # A client report with the wrong key is refused, the right key is stored.
+          $body = '[{"client":"CI-PC","user":"runner","url":"https://example.com/ci","title":"CI visit","ms":1}]'
+          $h = @{ 'X-RB-Key' = 'wrong'; 'X-RB-Client' = 'CI-PC'; 'X-RB-User' = 'runner' }
+          try { Invoke-RestMethod -Method Post http://127.0.0.1:8799/api/ingest -Headers $h -Body $body -ContentType application/json; throw "wrong key accepted" } catch { if ($_.Exception.Message -eq "wrong key accepted") { throw } }
+          $h['X-RB-Key'] = 'ci-test-key-123'
+          Invoke-RestMethod -Method Post http://127.0.0.1:8799/api/ingest -Headers $h -Body $body -ContentType application/json
+          $c = Invoke-RestMethod http://127.0.0.1:8799/api/clients
+          $c | ConvertTo-Json -Depth 4
+          if ($c.clients[0].client -ne 'CI-PC' -or $c.clients[0].visits -ne 1) { throw "visit not stored" }
+          if ((Invoke-WebRequest http://127.0.0.1:8799/).Content -notmatch 'Rust Browser Server') { throw "no dashboard" }
+          Start-Process "$dir\unins000.exe" -ArgumentList $silent -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path "$dir\RustBrowser.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path "$dir\RustBrowser.exe") { throw "server install not removed (collector still running?)" }
+          # Client: writes the server address and key.
+          Start-Process dist\RustBrowser-Setup.exe -ArgumentList ($silent + '/MODE=client','/SERVER=192.168.1.20','/KEY=ci-test-key-123') -Wait
+          Get-Content "$dir\mode.json"
+          if ((Get-Content "$dir\mode.json" -Raw) -notmatch '"mode":"client","server":"192.168.1.20","key":"ci-test-key-123"') { throw "bad client mode.json" }
+          Start-Process "$dir\unins000.exe" -ArgumentList $silent -Wait
+          "server and client setups OK"
       - uses: actions/upload-artifact@v4
         with:
           name: RustBrowser-windows-x64-${{ github.sha }}

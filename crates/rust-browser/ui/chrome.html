@@ -37,6 +37,10 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 #url{flex:1;height:30px;padding:0 12px;border-radius:15px;border:1px solid transparent;background:var(--tab);color:var(--fg);font-size:14px;outline:none;user-select:text;-webkit-user-select:text}
 #url:focus{border-color:var(--acc);background:var(--bar)}
 #zoom{color:var(--mut);font-size:12px;padding:0 6px}
+#mgd{display:none;height:24px;padding:0 9px;border:1px solid var(--line);border-radius:12px;background:none;color:var(--mut);font-size:11px;font-weight:600;cursor:default;white-space:nowrap;align-items:center;gap:6px}
+#mgd.on{display:flex}
+#mgd i{width:7px;height:7px;border-radius:50%;background:#c0392b}
+#mgd.ok i{background:#3fb950}
 #upd{display:none;height:26px;padding:0 10px;border:0;border-radius:13px;background:var(--acc);color:#0b0d10;font-size:12px;font-weight:600;cursor:default;white-space:nowrap}
 #upd.on{display:block}
 #upd.err{background:#c0392b;color:#fff}
@@ -81,6 +85,7 @@ body.fs #bar{display:none}
     <button class="b" id="rel" title="Reload (Ctrl+R)">&#8635;</button>
     <input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
     <span id="zoom"></span>
+    <button id="mgd"><i></i><span></span></button>
     <button id="upd"></button>
     <button class="b" id="shield" title="Shield"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span id="bn"></span></button>
     <button class="b" id="menu" title="Everything (Ctrl+K)">&#8943;</button>
@@ -244,6 +249,21 @@ function renderUpdate() {
     clearTimeout(renderUpdate.t); renderUpdate.t = setTimeout(() => { S.updateState = ""; renderUpdate(); }, 4000);
   }
 }
+function renderManaged() {
+  const b = $("mgd"), f = S.fleet || {};
+  b.className = "";
+  if (f.mode === "client") {
+    b.className = "on" + (f.connected ? " ok" : "");
+    b.querySelector("span").textContent = "Managed";
+    b.title = "This browser is managed: the pages you visit are reported to the Rust Browser server at " + f.server
+      + (f.connected ? "." : ". (Not connected right now; visits are kept and sent when it is back.)");
+  } else if (f.mode === "server") {
+    b.className = "on ok";
+    b.querySelector("span").textContent = "Server";
+    b.title = "This PC is a Rust Browser server. Click to open the dashboard.";
+  }
+}
+$("mgd").onclick = () => { if ((S.fleet || {}).mode === "server") cmd("dashboard"); };
 function renderShield() {
   const sh = S.shield || {};
   const on = sh.global && !sh.siteOff;
@@ -285,6 +305,7 @@ function buildItems() {
     ["Check for Rust Browser updates (version " + (S.version || "") + ") privacy", "check_updates", ""],
     ["Changelog / what's new privacy", "changelog", ""],
   ];
+  if ((S.fleet || {}).mode === "server") shieldCmds.push(["Server dashboard (client history) privacy", "dashboard", ""]);
   if (sh.site && sh.global) shieldCmds.push([(sh.siteOff ? "Turn blocking back on for " : "Allow ads on ") + sh.site + " adblock shield", "shield_site", ""]);
   for (const [l, c, sc] of [...COMMANDS, ...shieldCmds]) if (q && scoreMatch(q, l))
     items.push({ k: "cmd", l: l.replace(/ (gpu|adblock shield|privacy)$/, ""), u: sc, run: () => cmd(c) });
@@ -377,6 +398,7 @@ window.K = {
     $("zoom").textContent = st.zoom && Math.abs(st.zoom - 1) > 0.01 ? Math.round(st.zoom * 100) + "%" : "";
     renderShield();
     renderUpdate();
+    renderManaged();
     if ($("pal").classList.contains("on")) buildItems();
   },
   blocked(n) { if (S.shield) { S.shield.blocked = n; renderShield(); } },

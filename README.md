@@ -72,6 +72,27 @@ ships with Windows (the same engine as Edge).
   GitHub releases.
 * **Portable:** download `RustBrowser.exe` from Releases and double-click it.
   It updates itself the same way.
+
+### Setup types: standalone, client, server
+
+The installer's "Setup type" page offers three setups:
+
+| Setup | What it does |
+|---|---|
+| **Standalone** (default) | The normal browser. Nothing is reported anywhere. |
+| **Client** | Reports every page it loads to a Rust Browser server (address + access key). Unsent visits wait in an outbox until the server is reachable. A **Managed** badge in the toolbar tells the person using it. |
+| **Server** | Runs `RustBrowser.exe --server` at sign-in (no window): a collector on port 8787 that accepts reports carrying the access key, and a dashboard at `http://127.0.0.1:8787/` (this PC only) listing clients, online status and searchable history. |
+
+The choice is saved in `mode.json` next to the exe; updates keep it. History
+received by the server is stored in `%APPDATA%\RustBrowser\server\visits.jsonl`.
+Traffic is plain HTTP, so use it on a trusted local network.
+
+Silent installs for rolling out to many PCs:
+
+```bat
+RustBrowser-Setup.exe /VERYSILENT /MODE=server /PORT=8787 /KEY=yourkey123 /FIREWALL=1
+RustBrowser-Setup.exe /VERYSILENT /MODE=client /SERVER=192.168.1.20 /KEY=yourkey123
+```
 * **Build on Windows:** install Rust from <https://rustup.rs> (MSVC toolchain,
   with the "Desktop development with C++" build tools), then
   `cargo build --release`. The exe lands in `target\release\`; the MSVC
