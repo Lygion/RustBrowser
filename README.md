@@ -167,8 +167,9 @@ release notes. Rust Browser shows that changelog **before** an update (clicking
 one (a "What's new" pop-up on the first start of the new version).
 `Ctrl+K` → "Changelog / what's new" shows it any time.
 
-To release: bump `version` in `Cargo.toml`, add its CHANGELOG section,
-commit, then `git tag v0.3.0 && git push origin v0.3.0`.
+To release: bump `version` in `Cargo.toml`, add its CHANGELOG section and
+commit to `main`. Then the owner publishes it: GitHub → **Actions** →
+**Release** → **Run workflow** (or pushes a `v0.3.0` tag).
 
 ## Run it (other platforms)
 
