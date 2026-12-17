@@ -1,11 +1,12 @@
 # Changelog
 
 Every release has a section here. The release workflow refuses to publish a
-version without one, and Kestrel shows it before and after updating.
+version without one, and Rust Browser shows it before and after updating.
 
 ## 0.3.0 - 2026-12-17
 
 ### New
+- **Renamed to Rust Browser, by Lygion.** New name, new-tab title and app icon. Your tabs, history, settings and logins move over automatically.
 - **Changelog pop-up.** When an update is available, clicking "Update to vX" first shows what's new in that version, with **Update and restart** or **Later**.
 - **What's new after updating.** The first time a new version opens, it shows its changelog once.
 - **Changelog any time:** `Ctrl+K` → "Changelog / what's new".
@@ -16,10 +17,10 @@ version without one, and Kestrel shows it before and after updating.
 ## 0.2.0 - 2026-12-17
 
 ### New
-- **Automatic updates.** Kestrel checks GitHub for a new release each time it opens and offers **Update to vX** in the toolbar. Downloads are verified with SHA-256 before they're installed; your tabs are kept across the restart.
+- **Automatic updates.** Rust Browser checks GitHub for a new release each time it opens and offers **Update to vX** in the toolbar. Downloads are verified with SHA-256 before they're installed; your tabs are kept across the restart.
 - **Built-in ad and tracker blocker (Shield)** using EasyList and EasyPrivacy, with a per-site off switch and a blocked counter.
 - **Anti-tracking:** Edge tracking prevention, Global Privacy Control, and tracking tags (`utm_`, `fbclid`, `gclid`, ...) stripped from links.
-- **Site cache** next to `kestrel.exe` with a size you choose (`Ctrl+K` → `cache 4gb`).
+- **Site cache** next to `RustBrowser.exe` with a size you choose (`Ctrl+K` → `cache 4gb`).
 - **Hardware acceleration** (GPU rasterization, zero-copy, GPU video decode).
 - **Address bar prediction** from your most-visited sites and popular sites.
 

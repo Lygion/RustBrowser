@@ -1,7 +1,7 @@
-//! Kestrel core: platform-independent browser logic.
+//! Rust Browser core: platform-independent browser logic.
 //!
 //! Everything in this crate is plain Rust with no GUI or webview dependency,
-//! so it is fast to compile and fully unit-testable. The `kestrel` binary
+//! so it is fast to compile and fully unit-testable. The `rust-browser` binary
 //! crate wires it to the window and the webviews.
 
 pub mod changelog;
@@ -22,7 +22,7 @@ pub use settings::Settings;
 pub use tabs::{Tab, TabId, TabManager};
 
 /// Internal URL used for the built-in new-tab page.
-pub const NEWTAB_URL: &str = "kestrel://newtab";
+pub const NEWTAB_URL: &str = "rustbrowser://newtab";
 
 /// Milliseconds since the Unix epoch. Core takes timestamps as arguments
 /// so the logic can be driven by a fake clock in tests.
@@ -34,11 +34,17 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Directory where Kestrel keeps settings, session, history and the web profile.
+/// Directory where Rust Browser keeps settings, session, history and the web profile.
 pub fn data_dir() -> std::path::PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("kestrel")
+    let base = dirs::data_dir().unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("RustBrowser");
+    // The browser used to be called Kestrel: carry its profile over once
+    // (tabs, history, settings, logins).
+    let old = base.join("kestrel");
+    if !dir.exists() && old.is_dir() {
+        let _ = std::fs::rename(&old, &dir);
+    }
+    dir
 }
 
 /// Write `contents` to `path` atomically (write temp file, then rename),

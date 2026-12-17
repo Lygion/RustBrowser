@@ -5,7 +5,7 @@
 //! * The compiled engine is cached on disk (`filters/engine.dat`), so startup
 //!   only deserializes it (a few ms) instead of parsing ~3 MB of rules.
 //! * Lists refresh in a background thread every 4 days using the OS's own
-//!   `curl` (built into Windows 10+, macOS and Linux), so Kestrel carries no
+//!   `curl` (built into Windows 10+, macOS and Linux), so Rust Browser carries no
 //!   HTTP or TLS library of its own.
 
 use adblock::Engine;
@@ -21,7 +21,7 @@ pub const LISTS: &[(&str, &str)] = &[
 const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 3600);
 
 pub fn dir() -> PathBuf {
-    kestrel_core::data_dir().join("filters")
+    browser_core::data_dir().join("filters")
 }
 
 fn engine_path() -> PathBuf {
@@ -133,7 +133,7 @@ pub fn update_in_background(done: impl FnOnce(Vec<u8>) + Send + 'static) {
             return;
         }
         let bytes = compile(&texts);
-        if kestrel_core::write_atomic(&engine_path(), &bytes).is_ok() {
+        if browser_core::write_atomic(&engine_path(), &bytes).is_ok() {
             done(bytes);
         }
     });
@@ -141,7 +141,7 @@ pub fn update_in_background(done: impl FnOnce(Vec<u8>) + Send + 'static) {
 
 pub fn download(url: &str, to: &std::path::Path) -> bool {
     let mut cmd = std::process::Command::new("curl");
-    cmd.args(["-sSfL", "--compressed", "--max-time", "300", "-A", "Kestrel", "-o"]).arg(to).arg(url);
+    cmd.args(["-sSfL", "--compressed", "--max-time", "300", "-A", "Rust Browser", "-o"]).arg(to).arg(url);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -205,11 +205,11 @@ news.com#@#.ad-banner
         assert!(f.generic_hide_css("https://news.com/", &classes, &[]).is_none());
     }
 
-    /// Real lists: run with `KESTREL_LISTS=dir cargo test -- --ignored`.
+    /// Real lists: run with `RUSTBROWSER_LISTS=dir cargo test -- --ignored`.
     #[test]
     #[ignore]
     fn real_lists_speed() {
-        let d = std::env::var("KESTREL_LISTS").unwrap();
+        let d = std::env::var("RUSTBROWSER_LISTS").unwrap();
         let texts: Vec<String> = ["easylist.txt", "easyprivacy.txt"]
             .iter()
             .map(|f| std::fs::read_to_string(format!("{d}/{f}")).unwrap())

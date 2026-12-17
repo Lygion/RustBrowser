@@ -33,7 +33,7 @@
   }
 
   // Returns true when the event was a browser shortcut (and was consumed).
-  window.__kestrelKey = function (e) {
+  window.__rustbrowserKey = function (e) {
     if (e.isComposing) return false;
     const c = MAP[combo(e)];
     if (!c) return false;
@@ -42,5 +42,5 @@
     window.ipc.postMessage(JSON.stringify({ t: "cmd", c }));
     return true;
   };
-  window.__kestrelKeymap = MAP;
+  window.__rustbrowserKeymap = MAP;
 })();

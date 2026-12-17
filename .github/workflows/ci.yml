@@ -12,7 +12,7 @@ jobs:
         os: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     env:
-      KESTREL_UPDATE_REPO: ${{ github.repository }}
+      RUSTBROWSER_UPDATE_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -27,7 +27,7 @@ jobs:
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: kestrel-windows-x64-${{ github.sha }}
+          name: RustBrowser-windows-x64-${{ github.sha }}
           path: |
-            target/release/kestrel.exe
+            target/release/RustBrowser.exe
             target/release/WebView2Loader.dll

@@ -2,7 +2,7 @@
 
 /// Resolve address-bar input into a loadable URL.
 ///
-/// * Anything with a scheme (`https://`, `file://`, `about:`, `kestrel://`) is kept.
+/// * Anything with a scheme (`https://`, `file://`, `about:`, `rustbrowser://`) is kept.
 /// * Something that looks like a host (`example.com`, `localhost:3000`,
 ///   `192.168.1.1/admin`) gets `https://` (or `http://` for local hosts).
 /// * Everything else becomes a search using `search_template`, where `{}` is

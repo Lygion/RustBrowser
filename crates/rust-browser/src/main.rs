@@ -1,9 +1,9 @@
-//! Kestrel: a fast, lean, keyboard-driven browser.
+//! Rust Browser: a fast, lean, keyboard-driven browser.
 //!
 //! Architecture: one native window (tao), one small webview for the browser
 //! UI (tab strip, address bar, quick switcher) and one webview per *loaded*
 //! tab, all rendered by the operating system's own engine through wry
-//! (WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux). Kestrel
+//! (WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux). Rust Browser
 //! ships no engine of its own, so the binary is a few MB and the engine is
 //! shared with, and kept patched by, the OS.
 
@@ -15,7 +15,7 @@ mod shield;
 mod updater;
 
 use host::Host;
-use kestrel_core::{
+use browser_core::{
     History, NEWTAB_URL, Settings, Tab, TabId, TabManager, now_ms, resolve_input, unload_candidates,
 };
 use serde::{Deserialize, Serialize};
@@ -60,7 +60,7 @@ pub enum Ev {
     /// Make sure the window is visible.
     Show,
     /// Result of an update check (`manual` = the user asked).
-    UpdateChecked { result: Result<Option<kestrel_core::update::Available>, String>, manual: bool },
+    UpdateChecked { result: Result<Option<browser_core::update::Available>, String>, manual: bool },
     /// The new version was installed; restart into it.
     UpdateInstalled(Result<(), String>),
 }
@@ -115,7 +115,7 @@ struct App {
     suspended: std::collections::HashSet<TabId>,
     /// Path of the running exe as launched (it is renamed during an update).
     exe: PathBuf,
-    update: Option<kestrel_core::update::Available>,
+    update: Option<browser_core::update::Available>,
     /// "available" | "installing" | "error: ..." (shown in the toolbar).
     update_state: String,
     /// Show "What's new" once the UI is ready (first start after an update).
@@ -257,7 +257,7 @@ impl App {
                     t.unloaded = false;
                 }
             }
-            Err(e) => eprintln!("kestrel: could not create webview: {e}"),
+            Err(e) => eprintln!("rust-browser: could not create webview: {e}"),
         }
     }
 
@@ -535,7 +535,7 @@ impl App {
             "restart" => self.exit = Some(true),
             "shield_site" => {
                 // Turn blocking off/on for the current site, then reload it.
-                let key = self.tabs.active().and_then(|t| kestrel_core::privacy::site_key(&t.url));
+                let key = self.tabs.active().and_then(|t| browser_core::privacy::site_key(&t.url));
                 if let Some(k) = key {
                     let list = &mut self.settings.blocking_off_sites;
                     if let Some(i) = list.iter().position(|s| *s == k) {
@@ -576,7 +576,7 @@ impl App {
             "show_update" => {
                 if let Some(a) = &self.update {
                     let c = json!({
-                        "title": format!("Kestrel {} is available", a.version),
+                        "title": format!("Rust Browser {} is available", a.version),
                         "sub": format!("You have {}. Here's what changes:", updater::CURRENT),
                         "md": a.notes, "mode": "update",
                     });
@@ -596,7 +596,7 @@ impl App {
                 }
                 open_with_os(&self.paths.settings);
             }
-            other => eprintln!("kestrel: unknown command {other}"),
+            other => eprintln!("rust-browser: unknown command {other}"),
         }
     }
 
@@ -695,12 +695,12 @@ impl App {
                     let dir = self.engine.cache_dir.clone();
                     let p = self.proxy.clone();
                     std::thread::spawn(move || {
-                        let _ = p.send_event(Ev::CacheUsage(kestrel_core::cache::dir_size(&dir)));
+                        let _ = p.send_event(Ev::CacheUsage(browser_core::cache::dir_size(&dir)));
                     });
                 }
             }
             "cache_size" => {
-                if let Some(mb) = kestrel_core::cache::parse_size_mb(m["v"].as_str().unwrap_or(""))
+                if let Some(mb) = browser_core::cache::parse_size_mb(m["v"].as_str().unwrap_or(""))
                     && mb != self.settings.cache_size_mb {
                         self.settings.cache_size_mb = mb;
                         let _ = self.settings.save(&self.paths.settings);
@@ -823,7 +823,7 @@ impl App {
         let s = self.shield.borrow();
         let id = self.tabs.active_id().unwrap_or(0);
         let url = self.tabs.active().map(|t| t.url.as_str()).unwrap_or("");
-        let site = kestrel_core::privacy::site_key(url).filter(|_| url.starts_with("http"));
+        let site = browser_core::privacy::site_key(url).filter(|_| url.starts_with("http"));
         json!({
             "global": s.block_ads,
             "site": site,
@@ -849,7 +849,7 @@ impl App {
         });
     }
 
-    fn on_update_checked(&mut self, result: Result<Option<kestrel_core::update::Available>, String>, manual: bool) {
+    fn on_update_checked(&mut self, result: Result<Option<browser_core::update::Available>, String>, manual: bool) {
         match result {
             Ok(Some(a)) => {
                 log(&format!("update available: {}", a.version));
@@ -877,12 +877,12 @@ impl App {
         let v = updater::CURRENT;
         let (title, sub, md) = if after_update {
             (
-                format!("Updated to Kestrel {v}"),
+                format!("Updated to Rust Browser {v}"),
                 "Here's what's new in this version.".to_string(),
-                kestrel_core::changelog::section(CHANGELOG_MD, v).unwrap_or_default(),
+                browser_core::changelog::section(CHANGELOG_MD, v).unwrap_or_default(),
             )
         } else {
-            (format!("Kestrel {v}"), "Changelog".to_string(), kestrel_core::changelog::from(CHANGELOG_MD, v))
+            (format!("Rust Browser {v}"), "Changelog".to_string(), browser_core::changelog::from(CHANGELOG_MD, v))
         };
         let c = json!({ "title": title, "sub": sub, "md": md, "mode": "info" });
         let _ = self.chrome.focus();
@@ -940,7 +940,7 @@ impl App {
             return;
         }
         self.sent_rev = self.history_rev;
-        let list = kestrel_core::popular::candidates(&self.history, 2000);
+        let list = browser_core::popular::candidates(&self.history, 2000);
         let _ = self.chrome.evaluate_script(&format!("K.predictions({})", json!(list)));
     }
 
@@ -978,14 +978,14 @@ impl App {
             .unwrap_or(0);
         let s = Session { tabs: self.tabs.session(), active };
         if let Ok(bytes) = serde_json::to_vec(&s) {
-            let _ = kestrel_core::write_atomic(&self.paths.session, &bytes);
+            let _ = browser_core::write_atomic(&self.paths.session, &bytes);
         }
         let _ = self.history.save(&self.paths.history);
     }
 }
 
-/// Debug log: `kestrel.exe --log` (or KESTREL_LOG=1) appends what the UI
-/// sends and what the browser does to `kestrel.log` next to the exe.
+/// Debug log: `RustBrowser.exe --log` (or RUSTBROWSER_LOG=1) appends what the UI
+/// sends and what the browser does to `RustBrowser.log` next to the exe.
 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// Milliseconds since the process started (for startup timing in the log).
@@ -996,10 +996,10 @@ fn uptime_ms() -> u128 {
 static LOG: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
 
 fn init_log() {
-    let on = std::env::args().any(|a| a == "--log") || std::env::var_os("KESTREL_LOG").is_some();
+    let on = std::env::args().any(|a| a == "--log") || std::env::var_os("RUSTBROWSER_LOG").is_some();
     let file = on
         .then(|| {
-            let path = std::env::current_exe().ok()?.with_file_name("kestrel.log");
+            let path = std::env::current_exe().ok()?.with_file_name("RustBrowser.log");
             std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
         })
         .flatten()
@@ -1019,10 +1019,10 @@ pub fn log(msg: &str) {
 }
 
 fn clear_cache_marker() -> PathBuf {
-    kestrel_core::data_dir().join("clear-cache-pending")
+    browser_core::data_dir().join("clear-cache-pending")
 }
 
-/// Relaunch Kestrel (used after changing engine settings, which WebView2 only
+/// Relaunch Rust Browser (used after changing engine settings, which WebView2 only
 /// reads at startup). The new instance waits for this one's engine to exit.
 fn relaunch(exe: &std::path::Path) {
     let _ = std::process::Command::new(exe).arg("--restarted").spawn();
@@ -1036,17 +1036,17 @@ fn open_with_os(path: &std::path::Path) {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(path).spawn();
     if let Err(e) = r {
-        eprintln!("kestrel: could not open {}: {e}", path.display());
+        eprintln!("rust-browser: could not open {}: {e}", path.display());
     }
 }
 
 fn main() -> wry::Result<()> {
     let _ = START.set(std::time::Instant::now());
     init_log();
-    let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("kestrel.exe"));
+    let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("RustBrowser.exe"));
     updater::cleanup(&exe_path);
     log(&format!("start {:?}", std::env::args().collect::<Vec<_>>()));
-    let dir = kestrel_core::data_dir();
+    let dir = browser_core::data_dir();
     let paths = Paths {
         settings: dir.join("settings.json"),
         session: dir.join("session.json"),
@@ -1055,7 +1055,7 @@ fn main() -> wry::Result<()> {
     let settings = Settings::load(&paths.settings);
     let history = History::load(&paths.history);
 
-    let cache_dir = kestrel_core::cache::resolve_dir(&settings.cache_dir);
+    let cache_dir = browser_core::cache::resolve_dir(&settings.cache_dir);
     if clear_cache_marker().exists() {
         let _ = std::fs::remove_dir_all(&cache_dir);
         let _ = std::fs::remove_file(clear_cache_marker());
@@ -1067,7 +1067,7 @@ fn main() -> wry::Result<()> {
         dark: settings.theme != "light",
         gpu: settings.hardware_acceleration,
         cache_dir,
-        cache_bytes: kestrel_core::cache::clamp_mb(settings.cache_size_mb) * 1024 * 1024,
+        cache_bytes: browser_core::cache::clamp_mb(settings.cache_size_mb) * 1024 * 1024,
     };
     let restarted = std::env::args().any(|a| a == "--restarted");
 
@@ -1077,7 +1077,7 @@ fn main() -> wry::Result<()> {
     let proxy = event_loop.create_proxy();
     log("event loop ready");
     let window = WindowBuilder::new()
-        .with_title("Kestrel")
+        .with_title("Rust Browser")
         .with_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(480.0, 300.0))
         .with_visible(false)

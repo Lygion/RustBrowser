@@ -119,7 +119,7 @@ function icon(t) {
 const tabEls = new Map(); // id -> element
 const plus = document.createElement("button");
 plus.id = "plus"; plus.textContent = "+"; plus.title = "New tab (Ctrl+T)";
-function tabTitle(t) { return t.title || (t.url === "kestrel://newtab" ? "New Tab" : t.url) || "New Tab"; }
+function tabTitle(t) { return t.title || (t.url === "rustbrowser://newtab" ? "New Tab" : t.url) || "New Tab"; }
 function makeTab(t) {
   const el = document.createElement("div");
   el.dataset.id = t.id;
@@ -170,12 +170,12 @@ function renderTabs() {
   // No browser context menu on the tab strip. (Right-click used to pin the
   // tab silently, which hid its close button. Pin with Ctrl+Shift+P.)
   box.addEventListener("contextmenu", (e) => e.preventDefault());
-  box.addEventListener("dragstart", (e) => { const el = tabOf(e); if (el) e.dataTransfer.setData("text/kestrel-tab", el.dataset.id); });
+  box.addEventListener("dragstart", (e) => { const el = tabOf(e); if (el) e.dataTransfer.setData("text/rustbrowser-tab", el.dataset.id); });
   box.addEventListener("dragover", (e) => e.preventDefault());
   box.addEventListener("drop", (e) => {
     e.preventDefault();
     const el = tabOf(e);
-    const id = +e.dataTransfer.getData("text/kestrel-tab");
+    const id = +e.dataTransfer.getData("text/rustbrowser-tab");
     if (el && id) send({ t: "move", id, to: +el.dataset.index });
   });
   // Double-click: empty strip space opens a new tab; a pinned tab unpins.
@@ -188,7 +188,7 @@ function renderTabs() {
 
 // ---------- toolbar ----------
 const url = $("url");
-function shownUrl(u) { return u === "kestrel://newtab" ? "" : u; }
+function shownUrl(u) { return u === "rustbrowser://newtab" ? "" : u; }
 url.addEventListener("focus", () => setTimeout(() => url.select(), 0));
 
 // ---------- address bar prediction ----------
@@ -234,7 +234,7 @@ function renderUpdate() {
   b.className = "";
   if (st === "available" && u) {
     b.className = "on"; b.textContent = "Update to v" + u.version;
-    b.title = "Kestrel " + u.version + " is available (you have " + S.version + "). Click to install and restart; your tabs are kept." + (u.notes ? "\n\n" + u.notes : "");
+    b.title = "Rust Browser " + u.version + " is available (you have " + S.version + "). Click to install and restart; your tabs are kept." + (u.notes ? "\n\n" + u.notes : "");
   } else if (st === "installing") {
     b.className = "on busy"; b.textContent = "Updating…"; b.title = "Downloading and verifying the new version";
   } else if (st.startsWith("error")) {
@@ -262,7 +262,7 @@ const COMMANDS = [
   ["Unload background tabs (free memory)", "unload_background", "Ctrl+Shift+U"],
   ["Toggle light / dark theme", "toggle_theme", ""], ["Toggle fullscreen", "fullscreen", "F11"],
   ["Developer tools", "devtools", "F12"], ["Clear browsing history", "clear_history", ""],
-  ["Clear site cache (restarts)", "clear_cache", ""], ["Restart Kestrel", "restart", ""],
+  ["Clear site cache (restarts)", "clear_cache", ""], ["Restart Rust Browser", "restart", ""],
   ["Open settings file", "open_settings", ""],
 ];
 let items = [], sel = 0, hist = [], cacheInfo = null;
@@ -273,7 +273,7 @@ function buildItems() {
   items = [];
   if (q) items.push({ k: "go", l: $("pq").value.trim(), run: () => send({ t: "go", q: $("pq").value }) });
   for (const t of S.tabs) if (!q || scoreMatch(q, t.title + " " + t.url))
-    items.push({ k: "tab", l: t.title || (t.url === "kestrel://newtab" ? "New Tab" : t.url), u: shownUrl(t.url), run: () => send({ t: "activate", id: t.id }) });
+    items.push({ k: "tab", l: t.title || (t.url === "rustbrowser://newtab" ? "New Tab" : t.url), u: shownUrl(t.url), run: () => send({ t: "activate", id: t.id }) });
   const gpuLabel = "Hardware acceleration: " + (S.gpu ? "ON, turn off" : "OFF, turn on") + " (restarts)";
   const sh = S.shield || {};
   const shieldCmds = [
@@ -282,7 +282,7 @@ function buildItems() {
     ["Anti-tracking: " + (sh.antiTracking ? "ON, turn off" : "OFF, turn on") + " (restarts) privacy", "anti_tracking", ""],
     ["Strict tracking prevention: " + (sh.strict ? "ON, back to balanced" : "OFF, turn on") + " (restarts) privacy", "tracking_strict", ""],
     ["Update ad & tracker filter lists now adblock shield", "update_filters", ""],
-    ["Check for Kestrel updates (version " + (S.version || "") + ") privacy", "check_updates", ""],
+    ["Check for Rust Browser updates (version " + (S.version || "") + ") privacy", "check_updates", ""],
     ["Changelog / what's new privacy", "changelog", ""],
   ];
   if (sh.site && sh.global) shieldCmds.push([(sh.siteOff ? "Turn blocking back on for " : "Allow ads on ") + sh.site + " adblock shield", "shield_site", ""]);
@@ -359,7 +359,7 @@ window.addEventListener("keydown", (e) => {
   if ($("pal").classList.contains("on") && (e.key === "Escape")) return;
   if (e.target === url && !(e.ctrlKey || e.metaKey || e.altKey) && !/^F\d+$/.test(e.key)) return;
   if (e.target === url && (e.ctrlKey || e.metaKey) && ["a","c","v","x","z","y","arrowleft","arrowright","backspace","delete"].includes(e.key.toLowerCase())) return;
-  window.__kestrelKey(e);
+  window.__rustbrowserKey(e);
 }, true);
 
 // ---------- API called from Rust ----------

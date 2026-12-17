@@ -7,7 +7,7 @@
 use serde::Deserialize;
 
 /// Name of the Windows release asset the updater installs.
-pub const WINDOWS_ASSET: &str = "kestrel.exe";
+pub const WINDOWS_ASSET: &str = "RustBrowser.exe";
 
 #[derive(Debug, Deserialize)]
 struct Release {
@@ -93,7 +93,7 @@ pub fn pick_update(release_json: &str, current: &str, asset: &str) -> Option<Ava
     })
 }
 
-/// First 64-hex-digit token of a `.sha256` file ("<hex>  kestrel.exe").
+/// First 64-hex-digit token of a `.sha256` file ("<hex>  RustBrowser.exe").
 pub fn parse_sha256_file(text: &str) -> Option<String> {
     let h = text.split_whitespace().next()?;
     (h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())).then(|| h.to_ascii_lowercase())
@@ -106,8 +106,8 @@ mod tests {
     fn rel(tag: &str, extra: &str) -> String {
         format!(
             r#"{{"tag_name":"{tag}","draft":false,"prerelease":false,"body":"Faster tabs","assets":[
-              {{"name":"kestrel.exe","browser_download_url":"https://github.com/o/r/releases/download/{tag}/kestrel.exe"{extra}}},
-              {{"name":"kestrel.exe.sha256","browser_download_url":"https://github.com/o/r/releases/download/{tag}/kestrel.exe.sha256"}}]}}"#
+              {{"name":"RustBrowser.exe","browser_download_url":"https://github.com/o/r/releases/download/{tag}/RustBrowser.exe"{extra}}},
+              {{"name":"RustBrowser.exe.sha256","browser_download_url":"https://github.com/o/r/releases/download/{tag}/RustBrowser.exe.sha256"}}]}}"#
         )
     }
 
@@ -127,7 +127,7 @@ mod tests {
         let a = pick_update(&rel("v0.3.0", &d), "0.2.0", WINDOWS_ASSET).unwrap();
         assert_eq!(a.version, "0.3.0");
         assert_eq!(a.sha256.as_deref(), Some("ab".repeat(32).as_str()));
-        assert!(a.url.ends_with("/kestrel.exe"));
+        assert!(a.url.ends_with("/RustBrowser.exe"));
     }
 
     #[test]
@@ -141,8 +141,8 @@ mod tests {
     fn needs_a_checksum() {
         let a = pick_update(&rel("v0.3.0", ""), "0.2.0", WINDOWS_ASSET).unwrap();
         assert!(a.sha256.is_none() && a.sha256_url.is_some());
-        let no_sha = r#"{"tag_name":"v0.3.0","assets":[{"name":"kestrel.exe","browser_download_url":"https://x/kestrel.exe"}]}"#;
+        let no_sha = r#"{"tag_name":"v0.3.0","assets":[{"name":"RustBrowser.exe","browser_download_url":"https://x/RustBrowser.exe"}]}"#;
         assert!(pick_update(no_sha, "0.2.0", WINDOWS_ASSET).is_none());
-        assert_eq!(parse_sha256_file(&format!("{}  kestrel.exe\n", "C".repeat(64))), Some("c".repeat(64)));
+        assert_eq!(parse_sha256_file(&format!("{}  RustBrowser.exe\n", "C".repeat(64))), Some("c".repeat(64)));
     }
 }

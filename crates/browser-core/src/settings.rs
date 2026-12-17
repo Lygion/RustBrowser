@@ -35,7 +35,7 @@ pub struct Settings {
     pub tracking_prevention: String,
     /// Sites where blocking is turned off (hostnames without `www.`).
     pub blocking_off_sites: Vec<String>,
-    /// Check GitHub for a new release when Kestrel opens.
+    /// Check GitHub for a new release when Rust Browser opens.
     pub check_for_updates: bool,
     /// Last version whose "what's new" was shown (set automatically).
     pub last_seen_version: String,

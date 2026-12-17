@@ -1,4 +1,4 @@
-//! Kestrel Shield: the built-in ad blocker and anti-tracker.
+//! Rust Browser Shield: the built-in ad blocker and anti-tracker.
 //!
 //! * Network blocking: every request a page makes (scripts, images, frames,
 //!   XHR, beacons, ...) is checked against EasyList + EasyPrivacy in Rust
@@ -12,7 +12,7 @@
 //! * Per-site off switch for sites that break, remembered in settings.
 
 use crate::filters::Filters;
-use kestrel_core::TabId;
+use browser_core::TabId;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -31,7 +31,7 @@ pub struct Shield {
 pub type SharedShield = Rc<RefCell<Shield>>;
 
 impl Shield {
-    pub fn new(s: &kestrel_core::Settings) -> SharedShield {
+    pub fn new(s: &browser_core::Settings) -> SharedShield {
         Rc::new(RefCell::new(Shield {
             filters: Filters::load(),
             block_ads: s.block_ads,
@@ -48,7 +48,7 @@ impl Shield {
             && self
                 .page_urls
                 .get(&tab)
-                .and_then(|u| kestrel_core::privacy::site_key(u))
+                .and_then(|u| browser_core::privacy::site_key(u))
                 .is_none_or(|k| !self.off_sites.contains(&k))
     }
 
@@ -57,7 +57,7 @@ impl Shield {
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn on_navigation(&mut self, tab: TabId, url: &str) -> Option<String> {
         if self.anti_tracking
-            && let Some(clean) = kestrel_core::privacy::strip_tracking_params(url) {
+            && let Some(clean) = browser_core::privacy::strip_tracking_params(url) {
                 return Some(clean);
             }
         self.page_urls.insert(tab, url.to_string());
@@ -79,7 +79,7 @@ pub const GPC_JS: &str = "try{Object.defineProperty(Navigator.prototype,'globalP
 pub fn cosmetic_js(css: &str, slot: &str) -> String {
     let css = serde_json::to_string(css).unwrap_or_default();
     format!(
-        "(function(){{var id='__kestrel_{slot}';var s=document.getElementById(id);if(!s){{s=document.createElement('style');s.id=id;(document.head||document.documentElement).appendChild(s);}}s.textContent={css};}})()"
+        "(function(){{var id='__rustbrowser_{slot}';var s=document.getElementById(id);if(!s){{s=document.createElement('style');s.id=id;(document.head||document.documentElement).appendChild(s);}}s.textContent={css};}})()"
     )
 }
 
@@ -132,7 +132,7 @@ pub fn install(
             return;
         }
 
-        let reason = HSTRING::from("Blocked by Kestrel");
+        let reason = HSTRING::from("Blocked by Rust Browser");
         let empty = HSTRING::new();
         let gpc_name = HSTRING::from("Sec-GPC");
         let gpc_val = HSTRING::from("1");

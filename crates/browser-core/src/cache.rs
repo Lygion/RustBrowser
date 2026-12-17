@@ -1,6 +1,6 @@
 //! The on-disk site cache.
 //!
-//! Kestrel hands this folder and size limit to the engine's own HTTP cache.
+//! Rust Browser hands this folder and size limit to the engine's own HTTP cache.
 //! That cache stores every page, script, image and font it downloads, and on
 //! a revisit asks the server only "has this changed?" (ETag /
 //! If-Modified-Since). Unchanged files load straight from disk; only changed
@@ -32,7 +32,7 @@ pub fn resolve_dir(configured: &str) -> PathBuf {
 }
 
 fn is_writable(dir: &Path) -> bool {
-    let probe = dir.join(".kestrel-write-test");
+    let probe = dir.join(".rustbrowser-write-test");
     let ok = std::fs::write(&probe, b"").is_ok();
     let _ = std::fs::remove_file(probe);
     ok
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn measures_dirs() {
-        let d = std::env::temp_dir().join(format!("kestrel-cache-test-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("rustbrowser-cache-test-{}", std::process::id()));
         std::fs::create_dir_all(d.join("sub")).unwrap();
         std::fs::write(d.join("a"), [0u8; 100]).unwrap();
         std::fs::write(d.join("sub/b"), [0u8; 50]).unwrap();

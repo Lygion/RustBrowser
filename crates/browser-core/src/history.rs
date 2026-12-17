@@ -19,7 +19,7 @@ const MAX_ENTRIES: usize = 5000;
 
 impl History {
     pub fn visit(&mut self, url: &str, now: u64) {
-        if url.starts_with("kestrel:") || url.starts_with("about:") || url.starts_with("data:") {
+        if url.starts_with("rustbrowser:") || url.starts_with("about:") || url.starts_with("data:") {
             return;
         }
         if let Some(e) = self.entries.iter_mut().find(|e| e.url == url) {
@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn ignores_internal_pages() {
         let mut h = History::default();
-        h.visit("kestrel://newtab", 0);
+        h.visit("rustbrowser://newtab", 0);
         h.visit("about:blank", 0);
         assert!(h.search("", 10, 0).is_empty());
     }

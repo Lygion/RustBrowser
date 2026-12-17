@@ -1,13 +1,15 @@
-# Kestrel
+# Rust Browser
+
+*By Lygion*
 
 A fast, lean, keyboard-driven desktop browser written in Rust.
 
-Kestrel is built around three priorities: **performance, low memory use, and
+Rust Browser is built around three priorities: **performance, low memory use, and
 speed of use**. It is deliberately anti-bloat: no sidebar of messengers, no
 news feed, no built-in VPN, no resource "limiter" dashboards. Just tabs, an
 address bar, a quick switcher, and a browser that keeps memory down on its own.
 
-![Kestrel new tab page](docs/screenshot.png)
+![Rust Browser new tab page](docs/screenshot.png)
 
 ## Numbers (measured on a Windows 11 desktop, WebView2 159)
 
@@ -41,29 +43,29 @@ address bar, a quick switcher, and a browser that keeps memory down on its own.
   memory policy are all Rust. The tab bar is a single small HTML page with no
   framework, rendered without GPU compositing on Linux to keep its process small.
 * **Memory is managed by unloading, not by throttling.** The most effective
-  memory saving is to not keep pages alive that you aren't looking at. Kestrel
+  memory saving is to not keep pages alive that you aren't looking at. Rust Browser
   destroys the webview of background tabs that have been idle (default 10 min)
   and keeps at most 4 background tabs loaded (least recently used go first).
   Pinned tabs and the active tab are never unloaded. An unloaded tab keeps its
   URL and title (shown dimmed/italic) and reloads when you click it.
   `Ctrl+Shift+U` unloads every background tab immediately.
-* **Platform logic is separate.** `kestrel-core` (tabs, address-bar parsing,
+* **Platform logic is separate.** `browser-core` (tabs, address-bar parsing,
   history ranking, memory policy, settings) has no GUI dependency and is fully
   unit-tested.
 
 ```
 crates/
-  kestrel-core/   pure logic + tests
-  kestrel/        the app: window, webviews, UI (ui/*.html, ui/*.js)
+  browser-core/   pure logic + tests
+  rust-browser/   the app: window, webviews, UI (ui/*.html, ui/*.js)
 ```
 
 ## Windows (primary platform)
 
-Kestrel targets Windows 10/11 first. It uses the WebView2 runtime that ships
+Rust Browser targets Windows 10/11 first. It uses the WebView2 runtime that ships
 with Windows (the same engine as Edge), so there is nothing to install.
 
-* **Prebuilt:** keep `kestrel.exe` and `WebView2Loader.dll` in the same
-  folder and double-click `kestrel.exe`.
+* **Prebuilt:** keep `RustBrowser.exe` and `WebView2Loader.dll` in the same
+  folder and double-click `RustBrowser.exe`.
 * **Build on Windows:** install Rust from <https://rustup.rs> (MSVC toolchain,
   with the "Desktop development with C++" build tools), then
   `cargo build --release`. The exe lands in `target\release\`, with
@@ -78,16 +80,16 @@ bar works in every tab.
 
 ## Hardware acceleration
 
-On by default. On Windows Kestrel starts WebView2 with GPU rasterization,
+On by default. On Windows Rust Browser starts WebView2 with GPU rasterization,
 zero-copy tile upload and GPU video decode, on top of WebView2's GPU
 compositing, WebGL and canvas acceleration. If a driver misbehaves, turn it off:
-`Ctrl+K` → "Hardware acceleration" (Kestrel restarts in a second, tabs kept).
+`Ctrl+K` → "Hardware acceleration" (Rust Browser restarts in a second, tabs kept).
 Setting: `"hardware_acceleration": true`.
 
 ## Site cache
 
-Kestrel keeps a cache of the sites you visit in a `cache` folder **next to
-`kestrel.exe`** (or in the data folder if the exe's folder is read-only).
+Rust Browser keeps a cache of the sites you visit in a `cache` folder **next to
+`RustBrowser.exe`** (or in the data folder if the exe's folder is read-only).
 Every page, script, style, image and font is stored there. On a revisit the
 engine asks the server only whether each file changed (ETag /
 If-Modified-Since): unchanged files load from disk, only changed ones are
@@ -98,7 +100,7 @@ entries are dropped.
 Choose its size from `Ctrl+K`: type `cache` to see usage and presets
 (256 MB to 16 GB), or type an exact size such as `cache 3gb` or
 `cache 750mb` and press Enter. "Clear site cache" empties it. Both restart
-Kestrel, which takes about a second and keeps your tabs. Settings:
+Rust Browser, which takes about a second and keeps your tabs. Settings:
 `"cache_size_mb": 1024`, `"cache_dir": ""` (empty = next to the exe).
 
 ## Address bar prediction
@@ -117,7 +119,7 @@ Built in, on by default, written in Rust:
   with **EasyList** (ads) and **EasyPrivacy** (trackers), the same lists
   uBlock Origin starts from. Lists are fetched from the EasyList project's
   GitHub on first start and refreshed every 4 days in the background (using
-  the OS's built-in `curl`, so Kestrel carries no HTTP/TLS library).
+  the OS's built-in `curl`, so Rust Browser carries no HTTP/TLS library).
 * **Cost:** the compiled engine loads from disk in ~6 ms; each request check
   takes ~3 µs. Blocked requests never reach the network, so pages load faster
   and use less memory.
@@ -148,19 +150,19 @@ own content-filter API); cosmetic hiding works there.
   reaches users from `main`.
 * A release is published **only when a version tag is pushed** (`v0.3.0`),
   after the owner approves that version. The Release workflow checks the tag
-  matches `Cargo.toml`, builds `kestrel.exe` on Windows, and publishes it with
+  matches `Cargo.toml`, builds `RustBrowser.exe` on Windows, and publishes it with
   its SHA-256.
-* When Kestrel opens it asks GitHub for the latest published release (in the
+* When Rust Browser opens it asks GitHub for the latest published release (in the
   background; it never delays startup). If it's newer, the toolbar shows
   **Update to vX**. Clicking it downloads the new exe, verifies the SHA-256,
   swaps it in and restarts with your tabs. A checksum mismatch installs
-  nothing. `Ctrl+K` → "Check for Kestrel updates" checks on demand.
+  nothing. `Ctrl+K` → "Check for Rust Browser updates" checks on demand.
 * Settings: `"check_for_updates": true`, `"update_repo": ""` (empty = the repo
-  the build came from, set by `KESTREL_UPDATE_REPO` at build time).
+  the build came from, set by `RUSTBROWSER_UPDATE_REPO` at build time).
 
 Every release needs a section in [CHANGELOG.md](CHANGELOG.md) (`## 0.3.0 - date`).
 The release workflow refuses to publish without one, and uses it as the
-release notes. Kestrel shows that changelog **before** an update (clicking
+release notes. Rust Browser shows that changelog **before** an update (clicking
 "Update to vX" opens it, with *Update and restart* / *Later*) and **after**
 one (a "What's new" pop-up on the first start of the new version).
 `Ctrl+K` → "Changelog / what's new" shows it any time.
@@ -212,7 +214,7 @@ Mouse: × or middle-click closes a tab (closing the last tab closes the window),
 ## Settings
 
 `Ctrl+K` → "Open settings file". Stored as JSON in your data directory
-(`~/.local/share/kestrel`, `%APPDATA%\kestrel`, `~/Library/Application Support/kestrel`):
+(`~/.local/share/RustBrowser`, `%APPDATA%\RustBrowser`, `~/Library/Application Support/RustBrowser`):
 
 ```json
 {
@@ -245,7 +247,7 @@ anti-bloat goal.
 5. **Private windows** (`Ctrl+Shift+N`, incognito context) and multiple windows.
 6. **Tab hibernation snapshots**: keep scroll position and form state when a
    tab is unloaded.
-7. **Settings page** (`kestrel://settings`) instead of the JSON file; keybinding
+7. **Settings page** (`rustbrowser://settings`) instead of the JSON file; keybinding
    remapping.
 8. Packaged releases: signed MSI/MSIX, DMG, AppImage/Flatpak; auto-update.
 9. Long term: evaluate Servo as an optional engine once it handles everyday

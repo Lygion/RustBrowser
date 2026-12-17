@@ -1,12 +1,16 @@
 [package]
-name = "kestrel"
+name = "rust-browser"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Kestrel: a fast, lean, keyboard-driven gaming browser"
+description = "Rust Browser by Lygion: a fast, lean, keyboard-driven browser"
+
+[[bin]]
+name = "RustBrowser"
+path = "src/main.rs"
 
 [dependencies]
-kestrel-core = { path = "../kestrel-core" }
+browser-core = { path = "../browser-core" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"

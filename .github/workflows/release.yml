@@ -1,7 +1,7 @@
 name: Release
 # Publishes a release ONLY when a version tag (v1.2.3) is pushed. Tags are
 # pushed only after the owner approves a version; installed copies of
-# Kestrel pick the release up on their next start.
+# Rust Browser pick the release up on their next start.
 on:
   push:
     tags: ["v*.*.*"]
@@ -11,7 +11,7 @@ jobs:
   windows:
     runs-on: windows-latest
     env:
-      KESTREL_UPDATE_REPO: ${{ github.repository }}
+      RUSTBROWSER_UPDATE_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,10 +34,14 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/release/kestrel.exe, target/release/WebView2Loader.dll dist/
-          $h = (Get-FileHash dist/kestrel.exe -Algorithm SHA256).Hash.ToLower()
+          Copy-Item target/release/RustBrowser.exe, target/release/WebView2Loader.dll dist/
+          $h = (Get-FileHash dist/RustBrowser.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  RustBrowser.exe" | Out-File -Encoding ascii -NoNewline dist/RustBrowser.exe.sha256
+          # Copies under the old name, so installs from before the rename
+          # (which look for kestrel.exe) can still update.
+          Copy-Item dist/RustBrowser.exe dist/kestrel.exe
           "$h  kestrel.exe" | Out-File -Encoding ascii -NoNewline dist/kestrel.exe.sha256
-          Compress-Archive -Path dist/kestrel.exe, dist/WebView2Loader.dll -DestinationPath dist/kestrel-windows-x64.zip
+          Compress-Archive -Path dist/RustBrowser.exe, dist/WebView2Loader.dll -DestinationPath dist/RustBrowser-windows-x64.zip
       - name: Publish release
         shell: bash
         env:
@@ -45,5 +49,5 @@ jobs:
         run: |
           cp CHANGELOG.md dist/CHANGELOG.md
           gh release create "$GITHUB_REF_NAME" \
-            dist/kestrel.exe dist/kestrel.exe.sha256 dist/WebView2Loader.dll dist/kestrel-windows-x64.zip dist/CHANGELOG.md \
-            --title "Kestrel ${GITHUB_REF_NAME#v}" --notes-file notes.md
+            dist/RustBrowser.exe dist/RustBrowser.exe.sha256 dist/kestrel.exe dist/kestrel.exe.sha256 dist/WebView2Loader.dll dist/RustBrowser-windows-x64.zip dist/CHANGELOG.md \
+            --title "Rust Browser ${GITHUB_REF_NAME#v} by Lygion" --notes-file notes.md

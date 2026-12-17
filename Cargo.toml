@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kestrel-core", "crates/kestrel"]
+members = ["crates/browser-core", "crates/rust-browser"]
 
 [workspace.package]
 version = "0.3.0"

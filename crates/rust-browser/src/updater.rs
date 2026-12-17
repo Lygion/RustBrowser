@@ -1,21 +1,21 @@
 //! Self-update from GitHub Releases.
 //!
-//! On start (and from Ctrl+K → "Check for updates") Kestrel asks GitHub for
+//! On start (and from Ctrl+K → "Check for updates") Rust Browser asks GitHub for
 //! the latest *published* release of its repo. If it is newer than this build
-//! and carries `kestrel.exe` with a SHA-256 (GitHub's asset digest or a
-//! `kestrel.exe.sha256` file), the toolbar offers "Update to vX". Installing:
+//! and carries `RustBrowser.exe` with a SHA-256 (GitHub's asset digest or a
+//! `RustBrowser.exe.sha256` file), the toolbar offers "Update to vX". Installing:
 //! download next to the running exe, verify the hash, rename the running exe
-//! to `kestrel.exe.old` (Windows allows renaming a running exe), move the new
+//! to `RustBrowser.exe.old` (Windows allows renaming a running exe), move the new
 //! one into place and restart. The `.old` file is deleted on the next start.
 //! Downloads use the OS's built-in `curl`, like the filter-list updater.
 
-use kestrel_core::update::{self, Available};
+use browser_core::update::{self, Available};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// GitHub repo to update from, "owner/name". Set at build time with
-/// `KESTREL_UPDATE_REPO=owner/RustBrowser`; settings can override it.
-pub const DEFAULT_REPO: &str = match option_env!("KESTREL_UPDATE_REPO") {
+/// `RUSTBROWSER_UPDATE_REPO=owner/RustBrowser`; settings can override it.
+pub const DEFAULT_REPO: &str = match option_env!("RUSTBROWSER_UPDATE_REPO") {
     Some(r) => r,
     None => "",
 };
@@ -75,7 +75,7 @@ pub fn install(a: &Available, exe: &Path) -> Result<(), String> {
 
 fn fetch_text(url: &str) -> Option<String> {
     let dir = std::env::temp_dir();
-    let tmp: PathBuf = dir.join(format!("kestrel-update-{}.tmp", std::process::id()));
+    let tmp: PathBuf = dir.join(format!("rustbrowser-update-{}.tmp", std::process::id()));
     let ok = crate::filters::download(url, &tmp);
     let text = ok.then(|| std::fs::read_to_string(&tmp).ok()).flatten();
     let _ = std::fs::remove_file(&tmp);
@@ -87,12 +87,12 @@ mod tests {
     use super::*;
 
     fn setup(tag: &str) -> (PathBuf, PathBuf, String) {
-        let d = std::env::temp_dir().join(format!("kestrel-upd-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("rustbrowser-upd-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("app")).unwrap();
-        let exe = d.join("app/kestrel.exe");
+        let exe = d.join("app/RustBrowser.exe");
         std::fs::write(&exe, b"old build").unwrap();
-        let new = d.join("kestrel-new.exe");
+        let new = d.join("rustbrowser-new.exe");
         std::fs::write(&new, b"new build").unwrap();
         let hash: String = Sha256::digest(b"new build").iter().map(|b| format!("{b:02x}")).collect();
         (exe, new, hash)
@@ -134,7 +134,7 @@ mod tests {
     fn uses_sha256_file_when_no_digest() {
         let (exe, new, hash) = setup("file");
         let sha = new.with_extension("exe.sha256");
-        std::fs::write(&sha, format!("{hash}  kestrel.exe\n")).unwrap();
+        std::fs::write(&sha, format!("{hash}  RustBrowser.exe\n")).unwrap();
         let a = Available {
             version: "9.9.9".into(),
             url: format!("file://{}", new.display()),

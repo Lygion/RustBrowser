@@ -1,7 +1,7 @@
 //! Automatic memory saving.
 //!
 //! The most effective way to keep a browser's memory low is not to keep pages
-//! alive that nobody is looking at. Kestrel unloads (destroys the webview of)
+//! alive that nobody is looking at. Rust Browser unloads (destroys the webview of)
 //! background tabs that have been idle for a while, and caps how many
 //! background tabs stay loaded at once. An unloaded tab keeps its URL and
 //! title and reloads instantly when you switch back to it. There is no panel

@@ -122,7 +122,7 @@ mod tests {
     fn host_parsing() {
         assert_eq!(host_of("https://www.a.com/x?y"), Some("a.com"));
         assert_eq!(host_of("http://user@b.org:8080/"), Some("b.org:8080"));
-        assert_eq!(host_of("kestrel://newtab"), Some("newtab"));
+        assert_eq!(host_of("rustbrowser://newtab"), Some("newtab"));
         assert_eq!(host_of("about:blank"), None);
     }
 }
