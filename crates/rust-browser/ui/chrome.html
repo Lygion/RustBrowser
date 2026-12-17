@@ -43,6 +43,18 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 .max .rz{display:none}
 .tab{position:relative;display:flex;align-items:center;gap:7px;flex:1 1 200px;max-width:220px;min-width:34px;padding:0 6px 0 10px;border-radius:8px 8px 0 0;background:var(--tab);color:var(--mut);cursor:default;overflow:hidden}
 .tab:hover{background:var(--tabh)}
+/* Tab islands: a coloured label, then the island's tabs underlined in its colour. */
+.isl{flex:0 0 auto;max-width:150px;align-self:center;height:22px;margin:0 1px 4px 4px;padding:0 9px;border-radius:6px;font-size:12px;font-weight:600;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:default;color:#111;background:var(--ic)}
+.isl.dark{color:#fff}
+.isl:hover{filter:brightness(1.1)}
+.isl.col{opacity:.85}
+.isl .n{font-weight:700;opacity:.7;margin-left:6px}
+.tab.inisl{background:color-mix(in srgb,var(--ic) 14%,var(--tab))}
+.tab.inisl:hover{background:color-mix(in srgb,var(--ic) 22%,var(--tab))}
+.tab.inisl.on{background:color-mix(in srgb,var(--ic) 10%,var(--bg))}
+.tab.inisl::before{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--ic)}
+.tab.islend{margin-right:6px}
+.tab.hid{display:none}
 .tab.on{background:var(--bg);color:var(--fg)}
 .tab.on::after{content:"";position:absolute;left:10px;right:10px;top:0;height:2px;border-radius:2px;background:var(--acc)}
 .tab.pin{flex:0 0 38px;padding:0;justify-content:center}
@@ -209,27 +221,71 @@ function makeTab(t) {
   el._iconUrl = t.url;
   return el;
 }
+const islEls = new Map(); // island id -> label element
+function islandOf(id) { return (S.islands || []).find((i) => i.id === id); }
+function isDark(hex) { const n = parseInt(hex.slice(1), 16); return ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 < 150; }
 function renderTabs() {
   const box = $("tabs");
-  const seen = new Set();
+  const seen = new Set(), seenIsl = new Set();
+  let pos = 0;
   S.tabs.forEach((t, i) => {
+    const isl = t.island != null ? islandOf(t.island) : null;
+    // The island's label goes before its first tab.
+    if (isl && (i === 0 || S.tabs[i - 1].island !== t.island)) {
+      let c = islEls.get(isl.id);
+      if (!c) { c = document.createElement("div"); c.dataset.island = isl.id; islEls.set(isl.id, c); }
+      seenIsl.add(isl.id);
+      const n = S.tabs.filter((x) => x.island === isl.id).length;
+      c.className = "isl" + (isDark(isl.color) ? " dark" : "") + (isl.collapsed ? " col" : "");
+      c.style.setProperty("--ic", isl.color);
+      c.textContent = isl.name;
+      if (isl.collapsed) { const b = document.createElement("span"); b.className = "n"; b.textContent = n; c.append(b); }
+      c.title = isl.name + " (" + n + " tab" + (n === 1 ? "" : "s") + "). Click for options, double-click to " + (isl.collapsed ? "expand" : "collapse") + ".";
+      if (box.children[pos] !== c) box.insertBefore(c, box.children[pos] || null);
+      pos++;
+    }
     let el = tabEls.get(t.id);
     if (!el) { el = makeTab(t); tabEls.set(t.id, el); }
     seen.add(t.id);
-    el.className = "tab" + (t.id === S.active ? " on" : "") + (t.pinned ? " pin" : "") + (t.unloaded ? " off" : "") + (t.loading ? " load" : "");
+    const last = isl && (i === S.tabs.length - 1 || S.tabs[i + 1].island !== t.island);
+    el.className = "tab" + (t.id === S.active ? " on" : "") + (t.pinned ? " pin" : "") + (t.unloaded ? " off" : "") + (t.loading ? " load" : "")
+      + (isl ? " inisl" : "") + (last ? " islend" : "") + (isl && isl.collapsed && t.id !== S.active ? " hid" : "");
+    if (isl) el.style.setProperty("--ic", isl.color); else el.style.removeProperty("--ic");
     el.title = tabTitle(t) + (t.pinned ? "  (pinned: double-click to unpin)" : "") + (t.unloaded ? "  (unloaded to save memory)" : "");
     el.dataset.index = i;
     const title = tabTitle(t);
     if (el.children[1].textContent !== title) el.children[1].textContent = title;
     if (host(el._iconUrl) !== host(t.url)) { el.replaceChild(icon(t), el.children[0]); el._iconUrl = t.url; }
-    if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+    if (box.children[pos] !== el) box.insertBefore(el, box.children[pos] || null);
+    pos++;
   });
   for (const [id, el] of tabEls) if (!seen.has(id)) { el.remove(); tabEls.delete(id); }
+  for (const [id, el] of islEls) if (!seenIsl.has(id)) { el.remove(); islEls.delete(id); }
   if (box.lastElementChild !== plus) box.appendChild(plus);
 }
 (function wireTabStrip() {
   const box = $("tabs");
   const tabOf = (e) => e.target.closest && e.target.closest(".tab");
+  const islOf = (e) => e.target.closest && e.target.closest(".isl");
+  // Island label: click opens its menu (click again to close), double-click
+  // collapses or expands it. Dropping a tab on it adds the tab.
+  let skipClick = null, clickTimer = null;
+  box.addEventListener("pointerdown", (e) => {
+    const c = islOf(e);
+    skipClick = c && S.menu && openMenuFor === "i" + c.dataset.island ? c : null;
+  }, true);
+  box.addEventListener("click", (e) => {
+    const c = islOf(e);
+    if (!c) return;
+    if (skipClick === c) { skipClick = null; openMenuFor = null; return; }
+    clearTimeout(clickTimer);
+    const x = c.getBoundingClientRect().left;
+    clickTimer = setTimeout(() => { openMenuFor = "i" + c.dataset.island; send({ t: "island_menu", island: +c.dataset.island, x }); }, 220);
+  });
+  box.addEventListener("dblclick", (e) => {
+    const c = islOf(e);
+    if (c) { clearTimeout(clickTimer); send({ t: "island_toggle", island: +c.dataset.island }); }
+  });
   box.addEventListener("mousedown", (e) => {
     const el = tabOf(e);
     if (!el || e.button !== 0 || e.target.closest(".x")) return; // × closes on click, not activate
@@ -248,13 +304,19 @@ function renderTabs() {
   box.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
   // No browser context menu on the tab strip. (Right-click used to pin the
   // tab silently, which hid its close button. Pin with Ctrl+Shift+P.)
-  box.addEventListener("contextmenu", (e) => e.preventDefault());
+  box.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    const el = tabOf(e);
+    if (el) { openMenuFor = "t" + el.dataset.id; send({ t: "tab_menu", id: +el.dataset.id, x: e.clientX }); }
+  });
   box.addEventListener("dragstart", (e) => { const el = tabOf(e); if (el) e.dataTransfer.setData("text/rustbrowser-tab", el.dataset.id); });
   box.addEventListener("dragover", (e) => e.preventDefault());
   box.addEventListener("drop", (e) => {
     e.preventDefault();
     const el = tabOf(e);
     const id = +e.dataTransfer.getData("text/rustbrowser-tab");
+    const c = islOf(e);
+    if (c && id) return send({ t: "island_drop", id, island: +c.dataset.island });
     if (el && id) send({ t: "move", id, to: +el.dataset.index });
   });
   // Double-click: a pinned tab unpins. (Empty strip space is title bar:
@@ -377,9 +439,13 @@ function renderBitwarden() {
     : (b.status || "").startsWith("error") ? "Bitwarden could not start (" + b.status.slice(7) + "). Click to try again."
     : "Bitwarden password manager";
 }
-// Clicking anywhere else in the toolbar, or Escape, closes the Bitwarden pop-up.
-document.addEventListener("pointerdown", (e) => { if (S.bw && S.bw.open && !e.target.closest("#bw")) send({ t: "pop_close" }); }, true);
-window.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.bw && S.bw.open) send({ t: "pop_close" }); }, true);
+// Clicking anywhere else in the toolbar, or Escape, closes the Bitwarden
+// pop-up or an open menu.
+let openMenuFor = null;
+document.addEventListener("pointerdown", (e) => {
+  if ((S.bw && S.bw.open && !e.target.closest("#bw")) || S.menu) send({ t: "pop_close" });
+}, true);
+window.addEventListener("keydown", (e) => { if (e.key === "Escape" && ((S.bw && S.bw.open) || S.menu)) send({ t: "pop_close" }); }, true);
 $("shield").onclick = () => cmd(S.shield && S.shield.global ? "shield_site" : "shield_global");
 $("upd").onclick = () => {
   const st = S.updateState || "";

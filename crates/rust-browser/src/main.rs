@@ -58,8 +58,23 @@ const HISTORY_HTML: &str = include_str!("../ui/history.html");
 /// The History page.
 const HISTORY_URL: &str = "rustbrowser://history";
 const BOOKMARKS_HTML: &str = include_str!("../ui/bookmarks.html");
+/// Drop-down menus (tab islands, tab right-click) drawn over the page.
+const MENU_HTML: &str = include_str!("../ui/menu.html");
+const MENU_W: f64 = 300.0;
 /// The Bookmarks page.
 const BOOKMARKS_URL: &str = "rustbrowser://bookmarks";
+
+/// A tab's name in menus.
+fn tab_label(t: &Tab) -> String {
+    match t.url.as_str() {
+        OPTIONS_URL => "Options".into(),
+        HISTORY_URL => "History".into(),
+        BOOKMARKS_URL => "Bookmarks".into(),
+        NEWTAB_URL => "New Tab".into(),
+        _ if !t.title.is_empty() => t.title.clone(),
+        u => u.to_string(),
+    }
+}
 
 /// Messages from the browser's own pages come from inline HTML, never from
 /// a web, file or extension address.
@@ -104,8 +119,10 @@ pub enum Ev {
     BitwardenDownloaded(Result<(), String>),
     /// Bitwarden was added to the engine profile: its extension id.
     BitwardenReady(Result<String, String>),
-    /// Close the Bitwarden pop-up.
+    /// Close the Bitwarden pop-up or a drop-down menu.
     PopupClose,
+    /// A choice in a drop-down menu: (sender address, message).
+    Menu(String, String),
     /// The Bitwarden pop-up opened a link: show it in a tab.
     PopupLink(String),
 }
@@ -134,6 +151,8 @@ pub enum PageEv {
 struct Session {
     tabs: Vec<Tab>,
     active: usize,
+    #[serde(default)]
+    islands: Vec<browser_core::tabs::Island>,
 }
 
 struct Paths {
@@ -197,6 +216,17 @@ struct App {
     bw_status: String,
     /// The Bitwarden pop-up under its toolbar button, while open.
     bw_popup: Option<WebView>,
+    /// An open drop-down menu (tab island or tab right-click) and its spot.
+    menu: Option<Menu>,
+}
+
+/// An open drop-down menu and what it is about.
+struct Menu {
+    view: WebView,
+    x: f64,
+    w: f64,
+    island: Option<browser_core::tabs::IslandId>,
+    tab: Option<TabId>,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -243,6 +273,7 @@ impl App {
         if let Some(p) = &self.bw_popup {
             let _ = p.set_bounds(self.popup_rect());
         }
+
     }
 
     fn active_view(&self) -> Option<&WebView> {
@@ -573,7 +604,8 @@ impl App {
     }
 
     fn close_popup(&mut self) {
-        if self.bw_popup.take().is_some() {
+        let had_menu = self.menu.take().is_some();
+        if self.bw_popup.take().is_some() || had_menu {
             if let Some(a) = self.active_view() {
                 let _ = a.evaluate_script("window.__rbPop = false");
             }
@@ -592,6 +624,241 @@ impl App {
             "open": self.bw_popup.is_some(),
             "version": if passwords::installed(&dir) { passwords::version(&dir) } else { String::new() },
         })
+    }
+
+    // ---------------------------------------------------------- tab islands
+
+    /// Open a drop-down menu under the tab strip at `x`.
+    fn open_menu(&mut self, spec: Value, x: f64) {
+        let island = spec["island"].as_u64().map(|i| i as browser_core::tabs::IslandId);
+        let tab = spec["tab"].as_u64();
+        self.close_popup();
+        let theme = if self.settings.theme == "light" { "light" } else { "dark" };
+        let html = MENU_HTML
+            .replace("__THEME__", theme)
+            .replace("__ACCENT__", &self.safe_accent())
+            .replace("__SPEC__", &spec.to_string().replace("</", "<\\/"));
+        let (w, h) = self.size;
+        let y = 38.0;
+        let (mx, mw) = (x.min(w - MENU_W).max(0.0), MENU_W.min(w));
+        let bounds = rect(mx, y, mw, (h - y - 8.0).clamp(60.0, 420.0));
+        let (p1, p2) = (self.proxy.clone(), self.proxy.clone());
+        let b = WebViewBuilder::new_with_web_context(&mut self.ctx)
+            .with_bounds(bounds)
+            .with_html(html)
+            .with_background_color(bg_color(&self.settings.theme))
+            .with_hotkeys_zoom(false)
+            .with_navigation_handler(|url| is_own_page_source(&url))
+            .with_ipc_handler(move |r| {
+                let src = r.uri().to_string();
+                let _ = p1.send_event(Ev::Menu(src, r.into_body()));
+            });
+        let b = host::platform_builder(b, &self.engine);
+        match self.host.build(b) {
+            Ok(v) => {
+                passwords::on_close_requested(&v, move || {
+                    let _ = p2.send_event(Ev::PopupClose);
+                });
+                let _ = v.focus();
+                if let Some(a) = self.active_view() {
+                    let _ = a.evaluate_script("window.__rbPop = true");
+                }
+                self.menu = Some(Menu { view: v, x: mx, w: mw, island, tab });
+                self.render();
+            }
+            Err(e) => log(&format!("menu: {e}")),
+        }
+    }
+
+    fn island_menu(&mut self, isl: browser_core::tabs::IslandId, x: f64, focus_name: bool) {
+        let Some(island) = self.tabs.island(isl).cloned() else { return };
+        let tabs = self.tabs.island_tabs(isl);
+        let mut items = vec![
+            json!({ "type": "input", "value": island.name, "action": "rename", "placeholder": "Island name", "focus": focus_name }),
+            json!({ "type": "swatches", "colors": browser_core::tabs::ISLAND_COLORS, "value": island.color, "action": "color" }),
+            json!({ "type": "sep" }),
+            json!({ "icon": "+", "label": "New tab in tab island", "action": "island_newtab" }),
+            json!({ "icon": "\u{2606}", "label": "Save tab island as bookmarks", "action": "island_save" }),
+            json!({ "icon": if island.collapsed { "\u{25B8}" } else { "\u{25BE}" },
+                    "label": if island.collapsed { "Expand tab island" } else { "Collapse tab island" }, "action": "island_collapse" }),
+            json!({ "icon": "\u{00D7}", "label": "Close tab island", "badge": format!("{} TAB{}", tabs.len(), if tabs.len() == 1 { "" } else { "S" }),
+                    "action": "island_close", "danger": true }),
+            json!({ "type": "sep" }),
+        ];
+        for id in tabs {
+            if let Some(t) = self.tabs.get(id) {
+                items.push(json!({ "icon": "\u{2022}", "label": tab_label(t), "action": "goto", "args": { "id": id },
+                                   "on": self.tabs.active_id() == Some(id) }));
+            }
+        }
+        self.open_menu(json!({ "kind": "island", "island": isl, "color": island.color, "items": items }), x);
+    }
+
+    fn tab_menu(&mut self, id: TabId, x: f64) {
+        let Some(t) = self.tabs.get(id) else { return };
+        let (pinned, island) = (t.pinned, t.island);
+        let mut items = vec![json!({ "icon": "+", "label": "Add tab to new tab island", "action": "island_new" })];
+        for i in self.tabs.islands() {
+            if Some(i.id) != island {
+                items.push(json!({ "dot": i.color, "label": format!("Add to \"{}\"", i.name), "action": "island_add", "args": { "island": i.id } }));
+            }
+        }
+        if island.is_some() {
+            items.push(json!({ "icon": "\u{2212}", "label": "Remove from tab island", "action": "island_remove" }));
+        }
+        items.push(json!({ "type": "sep" }));
+        items.push(json!({ "icon": "\u{1F4CC}", "label": if pinned { "Unpin tab" } else { "Pin tab" }, "action": "pin" }));
+        items.push(json!({ "icon": "\u{29C9}", "label": "Duplicate tab", "action": "duplicate" }));
+        items.push(json!({ "icon": "\u{00D7}", "label": "Close tab", "action": "close_tab", "danger": true }));
+        self.open_menu(json!({ "kind": "tab", "tab": id, "items": items }), x);
+    }
+
+    /// A choice made in a drop-down menu.
+    fn on_menu(&mut self, src: &str, body: &str) {
+        if !is_own_page_source(src) || self.menu.is_none() {
+            return;
+        }
+        let Ok(m) = serde_json::from_str::<Value>(body) else { return };
+        // What the open menu is about, from the menu itself (kept in Rust).
+        let (isl, spec_tab, menu_x) = {
+            let mm = self.menu.as_ref().unwrap();
+            (mm.island, mm.tab, mm.x)
+        };
+        let a = m["a"].as_str().unwrap_or("");
+        match a {
+            "size" => {
+                if let (Some(mm), Some(h)) = (&self.menu, m["h"].as_f64()) {
+                    let (_, wh) = self.size;
+                    let y = 38.0;
+                    let rh = (h + 2.0).min(wh - y - 8.0).max(40.0);
+                    let _ = mm.view.set_bounds(rect(mm.x, y, mm.w, rh));
+                }
+                return;
+            }
+            "close" => {}
+            "rename" => {
+                if let (Some(i), Some(name)) = (isl.and_then(|i| self.tabs.island_mut(i)), m["v"].as_str()) {
+                    let name: String = name.trim().chars().take(40).collect();
+                    if !name.is_empty() {
+                        i.name = name;
+                    }
+                }
+                self.dirty = true;
+                self.render();
+                return;
+            }
+            "color" => {
+                if let (Some(i), Some(c)) = (isl.and_then(|i| self.tabs.island_mut(i)), m["v"].as_str())
+                    && browser_core::tabs::ISLAND_COLORS.contains(&c)
+                {
+                    i.color = c.to_string();
+                }
+                self.dirty = true;
+                self.render();
+                return;
+            }
+            "island_newtab" => {
+                if let Some(i) = isl {
+                    self.close_popup();
+                    let id = self.tabs.open(NEWTAB_URL, false, now_ms());
+                    self.tabs.add_to_island(id, i);
+                    self.activate(id);
+                }
+            }
+            "island_save" => {
+                if let Some(i) = isl {
+                    for id in self.tabs.island_tabs(i) {
+                        if let Some(t) = self.tabs.get(id)
+                            && (t.url.starts_with("http") || t.url.starts_with("file:"))
+                            && !self.bookmarks.contains(&t.url)
+                        {
+                            let (u, title) = (t.url.clone(), t.title.clone());
+                            self.bookmarks.add(&u, &title, now_ms());
+                        }
+                    }
+                    self.bookmarks_changed();
+                }
+            }
+            "island_collapse" => {
+                if let Some(i) = isl {
+                    self.toggle_island(i);
+                }
+            }
+            "island_close" => {
+                if let Some(i) = isl {
+                    self.close_popup();
+                    for id in self.tabs.island_tabs(i) {
+                        self.close_tab(id);
+                    }
+                }
+            }
+            "goto" => {
+                if let Some(id) = m["id"].as_u64() {
+                    self.close_popup();
+                    self.activate(id);
+                }
+            }
+            "island_new" | "island_add" | "island_remove" | "pin" | "duplicate" | "close_tab" => {
+                let Some(tab) = spec_tab else { return };
+                self.close_popup();
+                match a {
+                    "island_new" => {
+                        if let Some(i) = self.tabs.new_island(tab) {
+                            // Name it right away, like in Opera.
+                            self.dirty = true;
+                            self.render();
+                            self.island_menu(i, menu_x, true);
+                            return;
+                        }
+                    }
+                    "island_add" => {
+                        if let Some(i) = m["island"].as_u64() {
+                            self.tabs.add_to_island(tab, i as u32);
+                        }
+                    }
+                    "island_remove" => self.tabs.remove_from_island(tab),
+                    "pin" => self.tabs.toggle_pin(tab),
+                    "duplicate" => {
+                        if let Some(url) = self.tabs.get(tab).map(|t| t.url.clone()) {
+                            let id = self.tabs.open(&url, false, now_ms());
+                            if let Some(isl) = self.tabs.get(tab).and_then(|t| t.island) {
+                                self.tabs.add_to_island(id, isl);
+                            }
+                            self.activate(id);
+                        }
+                    }
+                    "close_tab" => self.close_tab(tab),
+                    _ => {}
+                }
+            }
+            _ => return,
+        }
+        self.close_popup();
+        self.dirty = true;
+        self.render();
+    }
+
+    fn toggle_island(&mut self, i: browser_core::tabs::IslandId) {
+        let collapse = self.tabs.island(i).is_some_and(|x| !x.collapsed);
+        if let Some(x) = self.tabs.island_mut(i) {
+            x.collapsed = collapse;
+        }
+        // Collapsing the island you're in moves you to a tab outside it.
+        if collapse && self.tabs.active().is_some_and(|t| t.island == Some(i)) {
+            let next = self.tabs.tabs().iter().find(|t| t.island != Some(i)).map(|t| t.id);
+            match next {
+                Some(id) => self.activate(id),
+                None => {
+                    self.new_tab(NEWTAB_URL, false);
+                }
+            }
+            // Activating re-opens a collapsed island; keep it collapsed.
+            if let Some(x) = self.tabs.island_mut(i) {
+                x.collapsed = true;
+            }
+        }
+        self.dirty = true;
+        self.render();
     }
 
     /// Delete the saved session and history files (privacy mode).
@@ -1134,11 +1401,13 @@ impl App {
             .iter()
             .map(|t| {
                 json!({ "id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned,
-                        "unloaded": t.unloaded, "loading": t.loading })
+                        "unloaded": t.unloaded, "loading": t.loading, "island": t.island })
             })
             .collect();
         let state = json!({
             "tabs": tabs,
+            "islands": self.tabs.islands(),
+            "menu": self.menu.is_some(),
             "active": self.tabs.active_id(),
             "url": active.map(|t| t.url.as_str()).unwrap_or(""),
             "zoom": active.map(|t| t.zoom).unwrap_or(1.0),
@@ -1195,6 +1464,29 @@ impl App {
             }
             "cmd" => self.run(m["c"].as_str().unwrap_or("")),
             "pop_close" => self.close_popup(),
+            "tab_menu" => {
+                if let Some(id) = id {
+                    self.tab_menu(id, m["x"].as_f64().unwrap_or(0.0));
+                }
+            }
+            "island_toggle" => {
+                if let Some(i) = m["island"].as_u64() {
+                    self.close_popup();
+                    self.toggle_island(i as u32);
+                }
+            }
+            "island_drop" => {
+                if let (Some(id), Some(i)) = (id, m["island"].as_u64()) {
+                    self.tabs.add_to_island(id, i as u32);
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            "island_menu" => {
+                if let Some(i) = m["island"].as_u64() {
+                    self.island_menu(i as u32, m["x"].as_f64().unwrap_or(0.0), false);
+                }
+            }
             "go" => {
                 if let Some(a) = self.tabs.active_id() {
                     self.navigate(a, m["q"].as_str().unwrap_or(""));
@@ -1711,6 +2003,7 @@ impl App {
         let s = Session {
             tabs: self.tabs.session(),
             active,
+            islands: self.tabs.islands().to_vec(),
         };
         if let Ok(bytes) = serde_json::to_vec(&s) {
             let _ = browser_core::write_atomic(&self.paths.session, &bytes);
@@ -1740,7 +2033,7 @@ impl PrivateHandoff {
             .position(|t| Some(t.id) == app.tabs.active_id())
             .unwrap_or(0);
         let v = json!({
-            "session": Session { tabs: app.tabs.session(), active },
+            "session": Session { tabs: app.tabs.session(), active, islands: app.tabs.islands().to_vec() },
             "history": app.history,
         });
         let _ = browser_core::write_atomic(&Self::path(dir), v.to_string().as_bytes());
@@ -2001,6 +2294,7 @@ fn main() -> wry::Result<()> {
         bw_id: None,
         bw_status: String::new(),
         bw_popup: None,
+        menu: None,
         reporter: fleet
             .is_client()
             .then(|| browser_core::fleet::Reporter::start(&fleet, dir.join("outbox.jsonl"))),
@@ -2068,7 +2362,7 @@ fn main() -> wry::Result<()> {
         && let Some(saved) = saved
     {
         let n = saved.tabs.len();
-        app.tabs.restore(saved.tabs, now_ms());
+        app.tabs.restore_with_islands(saved.tabs, saved.islands, now_ms());
         first = app.tabs.nth(saved.active.min(n.saturating_sub(1)));
     }
     for a in &args {
@@ -2128,6 +2422,7 @@ fn main() -> wry::Result<()> {
                 | Ev::PopupClose
                 | Ev::PopupLink(_)),
             ) => app.on_bitwarden(ev),
+            Event::UserEvent(Ev::Menu(src, body)) => app.on_menu(&src, &body),
             Event::UserEvent(Ev::FiltersUpdated(bytes)) => {
                 app.shield.borrow_mut().filters.replace(&bytes);
                 app.render();
@@ -2164,6 +2459,7 @@ fn main() -> wry::Result<()> {
                 PrivateHandoff::give(&browser_core::data_dir(), &app);
             }
             app.bw_popup = None;
+            app.menu = None;
             app.views.clear();
             app.host.window.set_visible(false);
             if restart {

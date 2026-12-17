@@ -3,6 +3,12 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.0 - 2026-12-18
+
+### New
+- **Tab islands.** Group tabs into named, coloured islands. Right-click a tab → "Add tab to new tab island" (or add it to an existing one), or drag a tab onto an island's label. Links you open from a tab in an island join it. Click the island's label to rename it, pick a colour, open a new tab in it, save its tabs as bookmarks, collapse it, close the whole island, or jump to one of its tabs. Double-click the label to collapse or expand it. Islands are kept with your tabs between sessions.
+- **Tab right-click menu:** tab islands, pin or unpin, duplicate and close.
+
 ## 0.8.1 - 2026-12-18
 
 ### Security
