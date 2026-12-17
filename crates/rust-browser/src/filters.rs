@@ -1,30 +1,43 @@
 //! Ad and tracker filter lists, compiled into Brave's Rust adblock engine.
 //!
-//! * Lists: EasyList (ads) and EasyPrivacy (trackers), the same lists uBlock
-//!   Origin and Brave start from, fetched from the EasyList project's GitHub.
+//! * Lists: EasyList (ads) and EasyPrivacy (trackers), plus uBlock Origin's
+//!   own lists (filters, quick fixes, privacy, unbreak), which carry the
+//!   rules that stop YouTube and other in-player ads. uBlock Origin's lists
+//!   are trusted to use its "trusted" scriptlets, as in uBlock Origin.
+//! * Scriptlets: the small in-page scripts those rules call, assembled from
+//!   uBlock Origin's source files (see `browser_core::scriptlets`) and kept
+//!   in `filters/scriptlets.json`.
 //! * The compiled engine is cached on disk (`filters/engine.dat`), so startup
 //!   only deserializes it (a few ms) instead of parsing ~3 MB of rules.
-//! * Lists refresh in a background thread every 4 days using the OS's own
+//! * Lists refresh in a background thread daily using the OS's own
 //!   `curl` (built into Windows 10 and later), so Rust Browser carries no
 //!   HTTP or TLS library of its own.
 
 use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
+use adblock::resources::{MimeType, PermissionMask, Resource, ResourceType};
+use browser_core::scriptlets::Scriptlet;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-pub const LISTS: &[(&str, &str)] = &[
-    (
-        "easylist",
-        "https://raw.githubusercontent.com/easylist/easylist/gh-pages/easylist.txt",
-    ),
-    (
-        "easyprivacy",
-        "https://raw.githubusercontent.com/easylist/easylist/gh-pages/easyprivacy.txt",
-    ),
+/// (file name, URL, trusted). Trusted lists may use scriptlets that need
+/// trust (rewriting responses, cookies): only uBlock Origin's own lists.
+pub const LISTS: &[(&str, &str, bool)] = &[
+    ("easylist", "https://raw.githubusercontent.com/easylist/easylist/gh-pages/easylist.txt", false),
+    ("easyprivacy", "https://raw.githubusercontent.com/easylist/easylist/gh-pages/easyprivacy.txt", false),
+    ("ubo-filters", "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt", true),
+    ("ubo-quick-fixes", "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/quick-fixes.txt", true),
+    ("ubo-privacy", "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt", true),
+    ("ubo-unbreak", "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/unbreak.txt", true),
 ];
-const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 3600);
+/// uBlock Origin's scriptlet sources (`src/js/`), starting file.
+const SCRIPTLETS_BASE: &str = "https://raw.githubusercontent.com/gorhill/uBlock/master/src/js/";
+const SCRIPTLETS_ENTRY: &str = "resources/scriptlets.js";
+/// Permission bit for trusted scriptlets.
+const TRUSTED: PermissionMask = PermissionMask::from_bits(1);
+/// YouTube changes often and uBlock Origin follows within hours: refresh daily.
+const MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 
 pub fn dir() -> PathBuf {
     browser_core::data_dir().join("filters")
@@ -32,6 +45,34 @@ pub fn dir() -> PathBuf {
 
 fn engine_path() -> PathBuf {
     dir().join("engine.dat")
+}
+
+fn scriptlets_path() -> PathBuf {
+    dir().join("scriptlets.json")
+}
+
+fn load_scriptlets() -> Vec<Scriptlet> {
+    std::fs::read(scriptlets_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn to_resources(list: &[Scriptlet]) -> Vec<Resource> {
+    list.iter()
+        .map(|s| Resource {
+            name: s.name.clone(),
+            aliases: s.aliases.clone(),
+            kind: ResourceType::Mime(if s.name.ends_with(".fn") {
+                MimeType::FnJavascript
+            } else {
+                MimeType::ApplicationJavascript
+            }),
+            content: browser_core::scriptlets::base64(s.source.as_bytes()),
+            dependencies: s.dependencies.clone(),
+            permission: if s.trusted { TRUSTED } else { PermissionMask::default() },
+        })
+        .collect()
 }
 
 pub struct Filters {
@@ -43,7 +84,11 @@ impl Filters {
     pub fn load() -> Self {
         let engine = std::fs::read(engine_path())
             .ok()
-            .and_then(|b| from_bytes(&b));
+            .and_then(|b| from_bytes(&b))
+            .map(|mut e| {
+                e.use_resources(to_resources(&load_scriptlets()));
+                e
+            });
         Self { engine }
     }
 
@@ -53,7 +98,8 @@ impl Filters {
 
     /// Swap in a freshly compiled engine (from the update thread).
     pub fn replace(&mut self, bytes: &[u8]) {
-        if let Some(e) = from_bytes(bytes) {
+        if let Some(mut e) = from_bytes(bytes) {
+            e.use_resources(to_resources(&load_scriptlets()));
             self.engine = Some(e);
         }
     }
@@ -75,6 +121,14 @@ impl Filters {
         let engine = self.engine.as_ref()?;
         let res = engine.url_cosmetic_resources(page_url);
         css(res.hide_selectors.into_iter().collect())
+    }
+
+    /// Scriptlets this page's rules call (YouTube's ad removal, for one), to
+    /// run before the page's own scripts. None when there are none.
+    pub fn scriptlet_js(&self, page_url: &str) -> Option<String> {
+        let engine = self.engine.as_ref()?;
+        let js = engine.url_cosmetic_resources(page_url).injected_script;
+        (!js.trim().is_empty()).then(|| format!("(function(){{\n{js}\n}})();"))
     }
 
     /// CSS hiding generic ad containers (`##.adsbygoogle`, `###ad-top`, ...)
@@ -111,16 +165,54 @@ fn from_bytes(b: &[u8]) -> Option<Engine> {
     Some(e)
 }
 
-/// Compile list texts into a serialized engine.
-pub fn compile(lists: &[String]) -> Vec<u8> {
+/// Compile list texts into a serialized engine. `true` marks a trusted list.
+pub fn compile(lists: &[(String, bool)]) -> Vec<u8> {
     let mut set = FilterSet::new(false);
-    for text in lists {
-        set.add_filter_list(text.clone(), ParseOptions::default());
+    for (text, trusted) in lists {
+        let opts = ParseOptions {
+            permissions: if *trusted { TRUSTED } else { PermissionMask::default() },
+            ..Default::default()
+        };
+        set.add_filter_list(text.clone(), opts);
     }
     Engine::new_with_filter_set(set).serialize()
 }
 
+/// Download uBlock Origin's scriptlet sources (following imports) and
+/// assemble them. Keeps the previous set if anything looks wrong.
+fn update_scriptlets(dir: &std::path::Path) {
+    let mut files = std::collections::HashMap::new();
+    let mut queue = vec![SCRIPTLETS_ENTRY.to_string()];
+    let tmp = dir.join("scriptlet.download");
+    while let Some(rel) = queue.pop() {
+        if files.contains_key(&rel) || files.len() > 200 {
+            continue;
+        }
+        if !download(&format!("{SCRIPTLETS_BASE}{rel}"), &tmp) {
+            return; // network trouble: keep what we have
+        }
+        let Ok(text) = std::fs::read_to_string(&tmp) else { return };
+        for imp in browser_core::scriptlets::imports(&text) {
+            if let Some(p) = browser_core::scriptlets::join(&rel, &imp) {
+                queue.push(p);
+            }
+        }
+        files.insert(rel, text);
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let list = browser_core::scriptlets::assemble(&files);
+    // A sane set has well over 100 entries, including json-prune.
+    if list.len() >= 50 && list.iter().any(|s| s.name == "json-prune.js")
+        && let Ok(json) = serde_json::to_vec(&list)
+    {
+        let _ = browser_core::write_atomic(&scriptlets_path(), &json);
+    }
+}
+
 pub fn needs_update() -> bool {
+    if !scriptlets_path().exists() || !dir().join("ubo-quick-fixes.txt").exists() {
+        return true; // first run with uBlock Origin's lists and scriptlets
+    }
     std::fs::metadata(engine_path())
         .and_then(|m| m.modified())
         .map(|t| SystemTime::now().duration_since(t).unwrap_or_default() > MAX_AGE)
@@ -133,8 +225,9 @@ pub fn update_in_background(done: impl FnOnce(Vec<u8>) + Send + 'static) {
     std::thread::spawn(move || {
         let dir = dir();
         let _ = std::fs::create_dir_all(&dir);
+        update_scriptlets(&dir);
         let mut texts = Vec::new();
-        for (name, url) in LISTS {
+        for (name, url, trusted) in LISTS {
             let path = dir.join(format!("{name}.txt"));
             let tmp = dir.join(format!("{name}.download"));
             if download(url, &tmp) {
@@ -144,7 +237,7 @@ pub fn update_in_background(done: impl FnOnce(Vec<u8>) + Send + 'static) {
             if let Ok(t) = std::fs::read_to_string(&path)
                 && t.len() > 1000
             {
-                texts.push(t);
+                texts.push((t, *trusted));
             }
         }
         if texts.is_empty() {
@@ -194,7 +287,7 @@ news.com#@#.ad-banner
 
     fn filters() -> Filters {
         Filters {
-            engine: from_bytes(&compile(&[LIST.to_string()])),
+            engine: from_bytes(&compile(&[(LIST.to_string(), false)])),
         }
     }
 
@@ -259,14 +352,50 @@ news.com#@#.ad-banner
         );
     }
 
+    #[test]
+    fn scriptlets_injected_for_matching_sites() {
+        let list = "youtube.com##+js(json-prune, adPlacements)\nexample.com##+js(trusted-thing)\n";
+        let mut e = from_bytes(&compile(&[(list.to_string(), false)])).unwrap();
+        let sc = vec![
+            Scriptlet {
+                name: "safe-self.fn".into(),
+                aliases: vec![],
+                source: "function safeSelf() {\n    return {};\n}".into(),
+                dependencies: vec![],
+                trusted: false,
+            },
+            Scriptlet {
+                name: "json-prune.js".into(),
+                aliases: vec![],
+                source: "function jsonPrune(a) {\n    safeSelf();\n}".into(),
+                dependencies: vec!["safe-self.fn".into()],
+                trusted: false,
+            },
+            Scriptlet {
+                name: "trusted-thing.js".into(),
+                aliases: vec![],
+                source: "function trustedThing() {\n}".into(),
+                dependencies: vec![],
+                trusted: true,
+            },
+        ];
+        e.use_resources(to_resources(&sc));
+        let f = Filters { engine: Some(e) };
+        let js = f.scriptlet_js("https://www.youtube.com/watch?v=x").unwrap();
+        assert!(js.contains("function safeSelf()") && js.contains("jsonPrune(\"adPlacements\")"), "{js}");
+        assert!(f.scriptlet_js("https://other.org/").is_none());
+        // An untrusted list can't use a trusted scriptlet.
+        assert!(f.scriptlet_js("https://example.com/").is_none());
+    }
+
     /// Real lists: run with `RUSTBROWSER_LISTS=dir cargo test -- --ignored`.
     #[test]
     #[ignore]
     fn real_lists_speed() {
         let d = std::env::var("RUSTBROWSER_LISTS").unwrap();
-        let texts: Vec<String> = ["easylist.txt", "easyprivacy.txt"]
+        let texts: Vec<(String, bool)> = ["easylist.txt", "easyprivacy.txt"]
             .iter()
-            .map(|f| std::fs::read_to_string(format!("{d}/{f}")).unwrap())
+            .map(|f| (std::fs::read_to_string(format!("{d}/{f}")).unwrap(), false))
             .collect();
         let t = std::time::Instant::now();
         let bytes = compile(&texts);

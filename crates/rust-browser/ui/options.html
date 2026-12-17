@@ -70,6 +70,7 @@ button.primary{background:var(--acc);border-color:var(--acc);color:#0b0d10;font-
     <div class="row"><div class="l"><b>Search engine</b><small>Used for searches typed in the address bar.</small></div>
       <select id="engine"><option value="https://duckduckgo.com/?q={}">DuckDuckGo</option><option value="https://www.google.com/search?q={}">Google</option><option value="https://www.bing.com/search?q={}">Bing</option><option value="https://search.brave.com/search?q={}">Brave Search</option><option value="https://www.startpage.com/do/search?q={}">Startpage</option><option value="custom">Custom…</option></select></div>
     <div class="row" id="r-custom" hidden><div class="l"><b>Custom search URL</b><small><code>{}</code> is replaced with what you type.</small></div><input type="text" id="customurl" placeholder="https://example.com/search?q={}"></div>
+    <div class="row"><div class="l"><b>Show bookmarks bar</b><small>Under the address bar, once you have bookmarks. <kbd>Ctrl+Shift+B</kbd> toggles it.</small></div><label class="sw"><input type="checkbox" data-k="show_bookmarks_bar"><span></span></label></div>
     <div class="row" id="r-restore"><div class="l"><b>Reopen tabs from last time</b><small>Tabs come back unloaded, so they use no memory until you click them.</small></div><label class="sw"><input type="checkbox" data-k="restore_session"><span></span></label></div>
   </div>
 

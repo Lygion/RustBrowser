@@ -70,6 +70,20 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 .b:disabled{opacity:.3}
 #url{flex:1;height:30px;padding:0 12px;border-radius:15px;border:1px solid transparent;background:var(--tab);color:var(--fg);font-size:14px;outline:none;user-select:text;-webkit-user-select:text}
 #url:focus{border-color:var(--acc);background:var(--bar)}
+#star{width:30px;height:30px;margin-left:-36px;border:0;border-radius:8px;background:none;color:var(--mut);font-size:16px;display:grid;place-items:center;z-index:1}
+#star:hover{color:var(--fg)}
+#star.on{color:var(--acc)}
+#url{padding-right:34px}
+/* Bookmarks bar (shown when there are bookmarks). */
+#bmbar{display:none;height:30px;padding:0 8px 4px;gap:2px;align-items:center;overflow:hidden;background:var(--bar)}
+.bm #bar{height:110px}
+.bm #bmbar{display:flex}
+.bmi{display:flex;align-items:center;gap:6px;max-width:180px;height:24px;padding:0 8px;border:0;border-radius:6px;background:none;color:var(--fg);font-size:12px;white-space:nowrap;flex:none}
+.bmi:hover{background:var(--tab)}
+.bmi span{overflow:hidden;text-overflow:ellipsis}
+.bmi .ic{width:14px;height:14px;flex-basis:14px;font-size:9px}
+.bmi .ic img{width:14px;height:14px}
+#bmall{margin-left:auto;color:var(--mut)}
 #zoom{color:var(--mut);font-size:12px;padding:0 6px}
 #mgd{display:none;height:24px;padding:0 9px;border:1px solid var(--line);border-radius:12px;background:none;color:var(--mut);font-size:11px;font-weight:600;cursor:default;white-space:nowrap;align-items:center;gap:6px}
 #mgd.on{display:flex}
@@ -128,6 +142,7 @@ body.fs #bar{display:none}
     <button class="b" id="fwd" title="Forward (Alt+Right)">&#8594;</button>
     <button class="b" id="rel" title="Reload (Ctrl+R)">&#8635;</button>
     <input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
+    <button id="star" title="Bookmark this page (Ctrl+D)">&#9734;</button>
     <span id="zoom"></span>
     <button id="mgd"><i></i><span></span></button>
     <button id="upd"></button>
@@ -135,6 +150,7 @@ body.fs #bar{display:none}
     <button class="b" id="opts" title="Options (Ctrl+,)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
     <button class="b" id="menu" title="Everything (Ctrl+K)">&#8943;</button>
   </div>
+  <div id="bmbar"></div>
 </div>
 <div id="cl"><div id="clbox"><div id="clhead"><h1 id="clt"></h1><div id="cls"></div></div><div id="clbody"></div><div id="clfoot"><button id="cllater">Later</button><button id="clgo" class="primary">Update and restart</button></div></div></div>
 <div id="fb"><div id="fbbox">
@@ -178,7 +194,7 @@ function icon(t) {
 const tabEls = new Map(); // id -> element
 const plus = document.createElement("button");
 plus.id = "plus"; plus.textContent = "+"; plus.title = "New tab (Ctrl+T)";
-function tabTitle(t) { return t.url === "rustbrowser://options" ? "Options" : t.url === "rustbrowser://history" ? "History" : t.title || (t.url === "rustbrowser://newtab" ? "New Tab" : t.url) || "New Tab"; }
+function tabTitle(t) { return t.url === "rustbrowser://options" ? "Options" : t.url === "rustbrowser://history" ? "History" : t.url === "rustbrowser://bookmarks" ? "Bookmarks" : t.title || (t.url === "rustbrowser://newtab" ? "New Tab" : t.url) || "New Tab"; }
 function makeTab(t) {
   const el = document.createElement("div");
   el.dataset.id = t.id;
@@ -264,6 +280,34 @@ function renderTabs() {
   $("wclose").onclick = () => win("close");
   for (const el of document.querySelectorAll(".rz")) el.addEventListener("mousedown", (e) => { if (e.button === 0) { e.preventDefault(); win("resize", el.dataset.d); } });
 })();
+// ---------- bookmarks ----------
+$("star").onclick = () => cmd("bookmark");
+let bmKey = "";
+function renderBookmarks() {
+  document.documentElement.classList.toggle("bm", !!S.bmBar);
+  const on = !!S.bookmarked;
+  $("star").classList.toggle("on", on);
+  $("star").innerHTML = on ? "&#9733;" : "&#9734;";
+  $("star").title = on ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)";
+  $("star").style.visibility = /^(https?|file):/.test(S.url || "") ? "" : "hidden";
+  const list = S.bookmarks || [];
+  const key = JSON.stringify(list);
+  if (key === bmKey) return; // unchanged: keep the elements (and their icons)
+  bmKey = key;
+  const bar = $("bmbar"); bar.textContent = "";
+  for (const b of list) {
+    const el = document.createElement("button"); el.className = "bmi"; el.title = b.title + "\n" + b.url;
+    const t = document.createElement("span"); t.textContent = b.title;
+    el.append(icon({ url: b.url, title: b.title }), t);
+    el.onclick = (e) => send({ t: "bm_open", url: b.url, tab: e.ctrlKey });
+    el.onauxclick = (e) => { if (e.button === 1) send({ t: "bm_open", url: b.url, tab: true }); };
+    el.onmousedown = (e) => { if (e.button === 1) e.preventDefault(); };
+    bar.append(el);
+  }
+  const all = document.createElement("button"); all.className = "bmi"; all.id = "bmall"; all.textContent = "All bookmarks";
+  all.onclick = () => cmd("bookmarks");
+  bar.append(all);
+}
 function renderWindow() {
   document.documentElement.classList.toggle("max", !!S.maximized);
   $("wmax").innerHTML = S.maximized ? "&#xE923;" : "&#xE922;";
@@ -373,7 +417,7 @@ const COMMANDS = [
   ["Toggle light / dark theme", "toggle_theme", ""], ["Toggle fullscreen", "fullscreen", "F11"],
   ["Developer tools", "devtools", "F12"], ["Clear browsing history", "clear_history", ""],
   ["Clear site cache (restarts)", "clear_cache", ""], ["Restart Rust Browser", "restart", ""],
-  ["Options (all settings)", "options", "Ctrl+,"], ["History", "history", "Ctrl+H"], ["Report a bug or suggest something (feedback)", "feedback", ""], ["Open settings file", "open_settings", ""],
+  ["Options (all settings)", "options", "Ctrl+,"], ["History", "history", "Ctrl+H"], ["Bookmark this page / remove bookmark", "bookmark", "Ctrl+D"], ["Bookmarks", "bookmarks", "Ctrl+Shift+O"], ["Show / hide bookmarks bar", "bookmarks_bar", "Ctrl+Shift+B"], ["Report a bug or suggest something (feedback)", "feedback", ""], ["Open settings file", "open_settings", ""],
 ];
 let items = [], sel = 0, hist = [], cacheInfo = null;
 function sizeMb(p) { const [n, u] = p.split(" "); return +n * (u === "GB" ? 1024 : 1); }
@@ -384,6 +428,8 @@ function buildItems() {
   if (q) items.push({ k: "go", l: $("pq").value.trim(), run: () => send({ t: "go", q: $("pq").value }) });
   for (const t of S.tabs) if (!q || scoreMatch(q, t.title + " " + t.url))
     items.push({ k: "tab", l: t.title || (t.url === "rustbrowser://newtab" ? "New Tab" : t.url), u: shownUrl(t.url), run: () => send({ t: "activate", id: t.id }) });
+  if (q) for (const b of (S.bookmarks || [])) if (scoreMatch(q, b.title + " " + b.url))
+    items.push({ k: "bookmark", l: b.title, u: b.url, run: () => send({ t: "bm_open", url: b.url, tab: false }) });
   const gpuLabel = "Hardware acceleration: " + (S.gpu ? "ON, turn off" : "OFF, turn on") + " (restarts)";
   const sh = S.shield || {};
   const shieldCmds = [
@@ -532,6 +578,7 @@ window.K = {
     renderUpdate();
     renderManaged();
     renderWindow();
+    renderBookmarks();
     if ($("pal").classList.contains("on")) buildItems();
   },
   blocked(n) { if (S.shield) { S.shield.blocked = n; renderShield(); } },

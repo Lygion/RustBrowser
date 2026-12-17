@@ -3,6 +3,16 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.7.0 - 2026-12-17
+
+### New
+- **Bookmarks.** Click the star in the address bar or press `Ctrl+D` to bookmark a page (again to remove it). Bookmarks appear in a **bookmarks bar** under the toolbar; show or hide it with `Ctrl+Shift+B` or in Options. The **Bookmarks page** (`Ctrl+Shift+O`, or "All bookmarks" on the bar) lets you search, rename, delete and drag to reorder. Bookmarks also show up when you search with `Ctrl+K`.
+- **See everything new after an update.** If you skip versions, the update pop-up and the "What's new" screen now show the changes for every version between the one you had and the new one, not just the latest.
+
+### Fixed
+- **YouTube ads are blocked.** Video ads on YouTube come from the same servers as the videos, so blocking addresses wasn't enough. Rust Browser now also uses the uBlock Origin filter lists and their page scripts, which remove the ads from YouTube's player data before the page uses it. These run before the site's own code on every page load. Filter lists now refresh daily instead of weekly.
+- Ad and tracker blocking now also applies to the very first page a new tab loads.
+
 ## 0.6.0 - 2026-12-17
 
 ### New

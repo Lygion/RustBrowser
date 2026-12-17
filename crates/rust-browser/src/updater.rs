@@ -39,7 +39,19 @@ pub fn check(repo: &str) -> Result<Option<Available>, String> {
     if body.contains("\"Not Found\"") {
         return Ok(None); // no published release yet
     }
-    Ok(update::pick_update(&body, CURRENT, update::WINDOWS_ASSET))
+    let mut found = update::pick_update(&body, CURRENT, update::WINDOWS_ASSET);
+    // Show every version's notes between this one and the new one (not just
+    // the newest), from the CHANGELOG.md attached to the release.
+    if let Some(a) = found.as_mut() {
+        let url = format!("https://github.com/{repo}/releases/download/v{}/CHANGELOG.md", a.version);
+        if let Some(md) = fetch_text(&url) {
+            let range = browser_core::changelog::between(&md, CURRENT, &a.version);
+            if !range.is_empty() {
+                a.notes = range;
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Download, verify and swap in the new exe. Blocking; call from a thread.

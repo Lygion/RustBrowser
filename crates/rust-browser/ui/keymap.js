@@ -19,6 +19,7 @@
     "alt+home": "home",
     "mod+,": "options",
     "mod+h": "history",
+    "mod+d": "bookmark", "mod+shift+o": "bookmarks", "mod+shift+b": "bookmarks_bar",
   };
   for (let i = 1; i <= 8; i++) MAP["mod+" + i] = "tab_" + i;
   MAP["mod+9"] = "tab_last";

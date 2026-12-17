@@ -49,6 +49,8 @@ pub struct Settings {
     /// With privacy mode: also clear cookies and site data (signs you out of
     /// sites) when the browser closes. The site cache is kept.
     pub clear_site_data_on_close: bool,
+    /// Show the bookmarks bar under the address bar (when there are bookmarks).
+    pub show_bookmarks_bar: bool,
 }
 
 impl Default for Settings {
@@ -72,6 +74,7 @@ impl Default for Settings {
             theme: "dark".into(),
             private_mode: true,
             clear_site_data_on_close: false,
+            show_bookmarks_bar: true,
             speed_dial: vec![
                 ("GitHub".into(), "https://github.com".into()),
                 ("YouTube".into(), "https://youtube.com".into()),

@@ -13,6 +13,8 @@ pub mod omnibox;
 pub mod popular;
 pub mod prewarm;
 pub mod privacy;
+pub mod scriptlets;
+pub mod bookmarks;
 pub mod cache;
 pub mod settings;
 pub mod tabs;

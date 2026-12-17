@@ -137,6 +137,68 @@ pub fn install(
             return;
         }
 
+        // Scriptlets (YouTube ad removal and the like) must run before the
+        // page's own scripts. On every top-level navigation, register this
+        // site's scriptlets to run when its document is created, replacing
+        // the previous site's.
+        {
+            use std::cell::RefCell;
+            use std::rc::Rc;
+            use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, NavigationStartingEventHandler};
+            // (script id once registered, the script) of the current site.
+            let current: Rc<RefCell<(Option<String>, String)>> = Default::default();
+            let shield_nav = shield.clone();
+            let core_nav = core.clone();
+            let mut nav_token = Default::default();
+            let _ = core.add_NavigationStarting(
+                &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut p = PWSTR::null();
+                    args.Uri(&mut p)?;
+                    let uri = take_pwstr(p);
+                    let js = {
+                        let s = shield_nav.borrow();
+                        let site_on = browser_core::privacy::site_key(&uri)
+                            .is_none_or(|k| !s.off_sites.contains(&k));
+                        if s.block_ads && site_on && uri.starts_with("http") {
+                            s.filters.scriptlet_js(&uri).unwrap_or_default()
+                        } else {
+                            String::new()
+                        }
+                    };
+                    let mut cur = current.borrow_mut();
+                    if cur.1 == js {
+                        return Ok(()); // same site rules: already registered
+                    }
+                    if let Some(id) = cur.0.take() {
+                        let _ = core_nav.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id));
+                    }
+                    cur.1 = js.clone();
+                    if !js.is_empty() {
+                        let slot = current.clone();
+                        let core_rm = core_nav.clone();
+                        let _ = core_nav.AddScriptToExecuteOnDocumentCreated(
+                            &HSTRING::from(js.as_str()),
+                            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                                move |_, id| {
+                                    let mut cur = slot.borrow_mut();
+                                    if cur.1 == js {
+                                        cur.0 = Some(id);
+                                    } else {
+                                        // The site changed again meanwhile.
+                                        let _ = core_rm.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id));
+                                    }
+                                    Ok(())
+                                },
+                            )),
+                        );
+                    }
+                    Ok(())
+                })),
+                &mut nav_token,
+            );
+        }
+
         let reason = HSTRING::from("Blocked by Rust Browser");
         let empty = HSTRING::new();
         let gpc_name = HSTRING::from("Sec-GPC");

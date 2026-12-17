@@ -38,6 +38,8 @@ use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBu
 
 /// Height of the browser bar (tab strip + toolbar), in logical pixels.
 const BAR_H: f64 = 80.0;
+/// Extra height of the bookmarks bar, when shown.
+const BM_BAR_H: f64 = 30.0;
 /// How often the background memory check runs.
 const TICK: Duration = Duration::from_secs(20);
 const ZOOM_STEPS: [f64; 13] = [
@@ -54,10 +56,13 @@ const OPTIONS_URL: &str = "rustbrowser://options";
 const HISTORY_HTML: &str = include_str!("../ui/history.html");
 /// The History page.
 const HISTORY_URL: &str = "rustbrowser://history";
+const BOOKMARKS_HTML: &str = include_str!("../ui/bookmarks.html");
+/// The Bookmarks page.
+const BOOKMARKS_URL: &str = "rustbrowser://bookmarks";
 
 /// Pages the browser draws itself (no network, URL kept in the address bar).
 fn is_internal(url: &str) -> bool {
-    url == NEWTAB_URL || url == OPTIONS_URL || url == HISTORY_URL
+    url == NEWTAB_URL || url == OPTIONS_URL || url == HISTORY_URL || url == BOOKMARKS_URL
 }
 const CHANGELOG_MD: &str = include_str!("../../../CHANGELOG.md");
 
@@ -110,6 +115,7 @@ struct Paths {
     settings: PathBuf,
     session: PathBuf,
     history: PathBuf,
+    bookmarks: PathBuf,
 }
 
 struct App {
@@ -145,6 +151,9 @@ struct App {
     update_state: String,
     /// Show "What's new" once the UI is ready (first start after an update).
     whats_new_pending: bool,
+    /// The version that was running before this update.
+    whats_new_from: String,
+    bookmarks: browser_core::bookmarks::Bookmarks,
     /// Standalone / client / server, from the installer's mode.json.
     fleet: browser_core::fleet::FleetConfig,
     /// Client mode: sends visited pages to the server.
@@ -182,13 +191,14 @@ impl App {
         if self.fullscreen {
             rect(0.0, 0.0, w, h)
         } else {
-            rect(0.0, BAR_H, w, h - BAR_H)
+            let bar = self.bar_h();
+            rect(0.0, bar, w, h - bar)
         }
     }
 
     fn layout(&self) {
         let (w, h) = self.size;
-        let chrome_h = if self.palette_open { h } else { BAR_H };
+        let chrome_h = if self.palette_open { h } else { self.bar_h() };
         let _ = self.chrome.set_bounds(rect(0.0, 0.0, w, chrome_h));
         let _ = self
             .chrome
@@ -224,11 +234,72 @@ impl App {
                 let cfg = self.options_state().to_string().replace("</", "<\\/");
                 Some(OPTIONS_HTML.replace("__ACCENT__", &self.safe_accent()).replace("__CONFIG__", &cfg))
             }
+            BOOKMARKS_URL => {
+                let cfg = json!({ "theme": self.settings.theme });
+                Some(BOOKMARKS_HTML.replace("__ACCENT__", &self.safe_accent()).replace("__CONFIG__", &cfg.to_string()))
+            }
             HISTORY_URL => {
                 let cfg = json!({ "theme": self.settings.theme, "private": self.private() });
                 Some(HISTORY_HTML.replace("__ACCENT__", &self.safe_accent()).replace("__CONFIG__", &cfg.to_string()))
             }
             _ => None,
+        }
+    }
+
+    fn bar_h(&self) -> f64 {
+        if self.bm_bar_visible() { BAR_H + BM_BAR_H } else { BAR_H }
+    }
+
+    fn bm_bar_visible(&self) -> bool {
+        self.settings.show_bookmarks_bar && !self.bookmarks.is_empty() && !self.fullscreen
+    }
+
+    /// After any bookmark change: save, resize for the bar, redraw.
+    fn bookmarks_changed(&mut self) {
+        let _ = self.bookmarks.save(&self.paths.bookmarks);
+        self.layout();
+        self.render();
+        for t in self.tabs.tabs() {
+            if t.url == BOOKMARKS_URL {
+                self.send_bookmarks(t.id, "");
+            }
+        }
+    }
+
+    fn send_bookmarks(&self, id: TabId, q: &str) {
+        let rows: Vec<Value> = self
+            .bookmarks
+            .search(q)
+            .into_iter()
+            .map(|b| json!({ "id": b.id, "url": b.url, "title": b.title, "added_ms": b.added_ms }))
+            .collect();
+        if let Some(v) = self.views.get(&id) {
+            let s = Value::Array(rows).to_string().replace("</", "<\\/");
+            let _ = v.evaluate_script(&format!("window.BM && BM.show({s})"));
+        }
+    }
+
+    /// Ctrl+D / the star: bookmark the current page, or remove it.
+    fn toggle_bookmark(&mut self) {
+        let Some(t) = self.tabs.active() else { return };
+        if !(t.url.starts_with("http") || t.url.starts_with("file:")) {
+            return;
+        }
+        let (url, title) = (t.url.clone(), t.title.clone());
+        self.bookmarks.toggle(&url, &title, now_ms());
+        self.bookmarks_changed();
+    }
+
+    /// Open a URL from the bookmarks bar/page: here, or in a new tab.
+    fn open_from(&mut self, here: Option<TabId>, url: &str, new_tab: bool) {
+        if !(url.starts_with("http") || url.starts_with("file:")) {
+            return;
+        }
+        match here {
+            Some(id) if !new_tab => self.navigate(id, url),
+            _ => {
+                self.new_tab(url, true);
+            }
         }
     }
 
@@ -313,7 +384,7 @@ impl App {
     /// and the result must still be a valid Settings.
     fn set_option(&mut self, key: &str, value: Value) {
         const ALLOWED: &[&str] = &[
-            "private_mode", "clear_site_data_on_close", "search_url", "restore_session", "theme",
+            "private_mode", "clear_site_data_on_close", "show_bookmarks_bar", "search_url", "restore_session", "theme",
             "accent", "hardware_acceleration", "cache_size_mb", "cache_dir", "unload_idle_minutes",
             "max_loaded_background_tabs", "block_ads", "anti_tracking", "tracking_prevention",
             "blocking_off_sites", "check_for_updates",
@@ -352,6 +423,7 @@ impl App {
         let _ = self.settings.save(&self.paths.settings);
         self.dirty = true;
         self.history_rev += 1;
+        self.layout(); // the bookmarks bar may have been switched
         self.render();
         self.refresh_options();
     }
@@ -439,10 +511,12 @@ impl App {
             });
         }
         b = host::platform_builder(b, &self.engine);
-        b = match newtab {
-            Some(html) => b.with_html(html),
-            None => b.with_url(url),
-        };
+        // Web pages are loaded only after the Shield hooks are installed, so
+        // the very first page of a tab gets request blocking and scriptlets.
+        let is_web = newtab.is_none();
+        if let Some(html) = newtab {
+            b = b.with_html(html);
+        }
         match self.host.build(b) {
             Ok(v) => {
                 let p = self.proxy.clone();
@@ -455,6 +529,9 @@ impl App {
                     },
                     &self.settings.tracking_prevention,
                 );
+                if is_web {
+                    let _ = v.load_url(&url);
+                }
                 if (zoom - 1.0).abs() > 0.001 {
                     let _ = v.zoom(zoom);
                 }
@@ -827,6 +904,9 @@ impl App {
             "changelog" => self.show_whats_new(false),
             "options" => self.open_internal(OPTIONS_URL),
             "history" => self.open_internal(HISTORY_URL),
+            "bookmarks" => self.open_internal(BOOKMARKS_URL),
+            "bookmark" => self.toggle_bookmark(),
+            "bookmarks_bar" => self.set_option("show_bookmarks_bar", json!(!self.settings.show_bookmarks_bar)),
             "feedback" => {
                 let _ = self.chrome.evaluate_script("K.feedback()");
             }
@@ -890,6 +970,11 @@ impl App {
             "update": self.update.as_ref().map(|a| json!({ "version": a.version, "notes": a.notes })),
             "updateState": self.update_state,
             "maximized": self.host.window.is_maximized(),
+            "bookmarked": active.is_some_and(|t| self.bookmarks.contains(&t.url)),
+            "bmBar": self.bm_bar_visible(),
+            "bookmarks": self.bookmarks.items().iter().take(100)
+                .map(|b| json!({ "id": b.id, "url": b.url, "title": b.title }))
+                .collect::<Vec<_>>(),
             "fleet": json!({
                 "mode": self.fleet.mode,
                 "server": self.reporter.as_ref().map(|r| r.server()).unwrap_or(""),
@@ -994,6 +1079,10 @@ impl App {
                     let _ = v.focus();
                 }
             }
+            "bm_open" => {
+                let here = self.tabs.active_id();
+                self.open_from(here, m["url"].as_str().unwrap_or(""), m["tab"].as_bool().unwrap_or(false));
+            }
             // The address bar predicts a site: look its address up now.
             "prewarm" => self.prewarm.warm(m["host"].as_str().unwrap_or("")),
             "feedback" => self.feedback(
@@ -1072,6 +1161,29 @@ impl App {
                     Some("go") if self.tabs.get(id).is_some_and(|t| t.url == NEWTAB_URL) => {
                         self.navigate(id, m["q"].as_str().unwrap_or(""))
                     }
+                    // The Bookmarks page.
+                    Some(kind) if self.tabs.get(id).is_some_and(|t| t.url == BOOKMARKS_URL) => match kind {
+                        "bm_list" => self.send_bookmarks(id, m["q"].as_str().unwrap_or("")),
+                        "bm_remove" => {
+                            if self.bookmarks.remove(m["id"].as_u64().unwrap_or(0)) {
+                                self.bookmarks_changed();
+                            }
+                        }
+                        "bm_rename" => {
+                            if self.bookmarks.rename(m["id"].as_u64().unwrap_or(0), m["title"].as_str().unwrap_or("")) {
+                                self.bookmarks_changed();
+                            }
+                        }
+                        "bm_move" => {
+                            self.bookmarks.move_to(m["id"].as_u64().unwrap_or(0), m["to"].as_u64().unwrap_or(0) as usize);
+                            self.bookmarks_changed();
+                        }
+                        "bm_open" => {
+                            let url = m["url"].as_str().unwrap_or("").to_string();
+                            self.open_from(Some(id), &url, m["tab"].as_bool().unwrap_or(false));
+                        }
+                        _ => {}
+                    },
                     // The History page. Web pages can't read or change history.
                     Some(kind) if self.tabs.get(id).is_some_and(|t| t.url == HISTORY_URL) => match kind {
                         "hist_list" => self.send_history(id, m["q"].as_str().unwrap_or("")),
@@ -1252,10 +1364,19 @@ impl App {
     fn show_whats_new(&self, after_update: bool) {
         let v = updater::CURRENT;
         let (title, sub, md) = if after_update {
+            // Everything since the version you updated from (0.3 -> 0.7
+            // shows 0.7, 0.6, 0.5 and 0.4).
+            let from = &self.whats_new_from;
+            let md = browser_core::changelog::between(CHANGELOG_MD, from, v);
+            let several = md.matches("\n## ").count() > 0;
             (
                 format!("Updated to Rust Browser {v}"),
-                "Here's what's new in this version.".to_string(),
-                browser_core::changelog::section(CHANGELOG_MD, v).unwrap_or_default(),
+                if several && !from.is_empty() {
+                    format!("Here's everything new since version {from}.")
+                } else {
+                    "Here's what's new in this version.".to_string()
+                },
+                md,
             )
         } else {
             (
@@ -1514,8 +1635,11 @@ fn main() -> wry::Result<()> {
         settings: dir.join("settings.json"),
         session: dir.join("session.json"),
         history: dir.join("history.json"),
+        bookmarks: dir.join("bookmarks.json"),
     };
     let settings = Settings::load(&paths.settings);
+    let bookmarks = browser_core::bookmarks::Bookmarks::load(&paths.bookmarks);
+    let bm_bar = settings.show_bookmarks_bar && !bookmarks.is_empty();
     let restarted = std::env::args().any(|a| a == "--restarted");
     // Privacy mode (standalone only): history and tabs live in memory and
     // are forgotten on close. A restart (settings change, update) carries
@@ -1588,7 +1712,7 @@ fn main() -> wry::Result<()> {
         let p = proxy.clone();
         let b = WebViewBuilder::new_with_web_context(&mut ctx)
             .with_html(chrome_html.clone())
-            .with_bounds(rect(0.0, 0.0, size.width, BAR_H))
+            .with_bounds(rect(0.0, 0.0, size.width, if bm_bar { BAR_H + BM_BAR_H } else { BAR_H }))
             .with_background_color(bg_color(&settings.theme))
             .with_hotkeys_zoom(false)
             .with_ipc_handler(move |r| {
@@ -1637,6 +1761,8 @@ fn main() -> wry::Result<()> {
         update: None,
         update_state: String::new(),
         whats_new_pending: false,
+        whats_new_from: String::new(),
+        bookmarks,
         running_settings: settings_for_shield.clone(),
         cache_used: None,
         was_maximized: false,
@@ -1673,6 +1799,7 @@ fn main() -> wry::Result<()> {
     // new install, which has no settings file yet.)
     if app.settings.last_seen_version != updater::CURRENT {
         app.whats_new_pending = app.paths.settings.exists();
+        app.whats_new_from = app.settings.last_seen_version.clone();
         app.settings.last_seen_version = updater::CURRENT.to_string();
         updater::sync_installed_version(&app.exe);
         let _ = app.settings.save(&app.paths.settings);
