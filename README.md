@@ -142,6 +142,25 @@ Settings: `"block_ads"`, `"anti_tracking"`, `"tracking_prevention"`
 On macOS/Linux, network blocking is not wired up yet (it needs each engine's
 own content-filter API); cosmetic hiding works there.
 
+## Updates and releases
+
+* Every change is committed to `main`; CI lints, tests and builds it. Nothing
+  reaches users from `main`.
+* A release is published **only when a version tag is pushed** (`v0.3.0`),
+  after the owner approves that version. The Release workflow checks the tag
+  matches `Cargo.toml`, builds `kestrel.exe` on Windows, and publishes it with
+  its SHA-256.
+* When Kestrel opens it asks GitHub for the latest published release (in the
+  background; it never delays startup). If it's newer, the toolbar shows
+  **Update to vX**. Clicking it downloads the new exe, verifies the SHA-256,
+  swaps it in and restarts with your tabs. A checksum mismatch installs
+  nothing. `Ctrl+K` → "Check for Kestrel updates" checks on demand.
+* Settings: `"check_for_updates": true`, `"update_repo": ""` (empty = the repo
+  the build came from, set by `KESTREL_UPDATE_REPO` at build time).
+
+To release: bump `version` in `Cargo.toml`, commit, then
+`git tag v0.3.0 && git push origin v0.3.0`.
+
 ## Run it (other platforms)
 
 Needs Rust 1.85+ (edition 2024).

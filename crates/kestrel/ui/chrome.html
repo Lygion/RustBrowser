@@ -37,6 +37,10 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 #url{flex:1;height:30px;padding:0 12px;border-radius:15px;border:1px solid transparent;background:var(--tab);color:var(--fg);font-size:14px;outline:none;user-select:text;-webkit-user-select:text}
 #url:focus{border-color:var(--acc);background:var(--bar)}
 #zoom{color:var(--mut);font-size:12px;padding:0 6px}
+#upd{display:none;height:26px;padding:0 10px;border:0;border-radius:13px;background:var(--acc);color:#0b0d10;font-size:12px;font-weight:600;cursor:default;white-space:nowrap}
+#upd.on{display:block}
+#upd.err{background:#c0392b;color:#fff}
+#upd.busy{opacity:.7}
 #shield{width:auto;min-width:30px;padding:0 7px;gap:4px;display:flex;align-items:center;color:var(--acc);font-size:12px;font-variant-numeric:tabular-nums}
 #shield svg{width:16px;height:16px}
 #shield.off{color:var(--mut)}
@@ -62,6 +66,7 @@ body.fs #bar{display:none}
     <button class="b" id="rel" title="Reload (Ctrl+R)">&#8635;</button>
     <input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
     <span id="zoom"></span>
+    <button id="upd"></button>
     <button class="b" id="shield" title="Shield"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span id="bn"></span></button>
     <button class="b" id="menu" title="Everything (Ctrl+K)">&#8943;</button>
   </div>
@@ -203,6 +208,26 @@ $("fwd").onclick = () => cmd("forward");
 $("rel").onclick = () => { const a = S.tabs.find((t) => t.id === S.active); cmd(a && a.loading ? "stop" : "reload"); };
 $("menu").onclick = () => K.openPalette();
 $("shield").onclick = () => cmd(S.shield && S.shield.global ? "shield_site" : "shield_global");
+$("upd").onclick = () => {
+  const st = S.updateState || "";
+  if (st === "available") cmd("install_update");
+  else if (st.startsWith("error") || st.startsWith("latest")) { S.updateState = ""; renderUpdate(); }
+};
+function renderUpdate() {
+  const b = $("upd"), st = S.updateState || "", u = S.update;
+  b.className = "";
+  if (st === "available" && u) {
+    b.className = "on"; b.textContent = "Update to v" + u.version;
+    b.title = "Kestrel " + u.version + " is available (you have " + S.version + "). Click to install and restart; your tabs are kept." + (u.notes ? "\n\n" + u.notes : "");
+  } else if (st === "installing") {
+    b.className = "on busy"; b.textContent = "Updating…"; b.title = "Downloading and verifying the new version";
+  } else if (st.startsWith("error")) {
+    b.className = "on err"; b.textContent = "Update failed"; b.title = st.slice(7) + " (click to dismiss)";
+  } else if (st.startsWith("latest")) {
+    b.className = "on"; b.textContent = "Up to date (v" + S.version + ")"; b.title = "Click to dismiss";
+    clearTimeout(renderUpdate.t); renderUpdate.t = setTimeout(() => { S.updateState = ""; renderUpdate(); }, 4000);
+  }
+}
 function renderShield() {
   const sh = S.shield || {};
   const on = sh.global && !sh.siteOff;
@@ -241,6 +266,7 @@ function buildItems() {
     ["Anti-tracking: " + (sh.antiTracking ? "ON, turn off" : "OFF, turn on") + " (restarts) privacy", "anti_tracking", ""],
     ["Strict tracking prevention: " + (sh.strict ? "ON, back to balanced" : "OFF, turn on") + " (restarts) privacy", "tracking_strict", ""],
     ["Update ad & tracker filter lists now adblock shield", "update_filters", ""],
+    ["Check for Kestrel updates (version " + (S.version || "") + ") privacy", "check_updates", ""],
   ];
   if (sh.site && sh.global) shieldCmds.push([(sh.siteOff ? "Turn blocking back on for " : "Allow ads on ") + sh.site + " adblock shield", "shield_site", ""]);
   for (const [l, c, sc] of [...COMMANDS, ...shieldCmds]) if (q && scoreMatch(q, l))
@@ -305,6 +331,7 @@ window.K = {
     $("rel").title = a && a.loading ? "Stop (Esc)" : "Reload (Ctrl+R)";
     $("zoom").textContent = st.zoom && Math.abs(st.zoom - 1) > 0.01 ? Math.round(st.zoom * 100) + "%" : "";
     renderShield();
+    renderUpdate();
     if ($("pal").classList.contains("on")) buildItems();
   },
   blocked(n) { if (S.shield) { S.shield.blocked = n; renderShield(); } },

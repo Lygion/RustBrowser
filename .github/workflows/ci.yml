@@ -1,12 +1,18 @@
 name: CI
-on: [push, pull_request]
+# Every push to main: lint, test and build. Nothing is published.
+on:
+  push:
+    branches: [main]
+  pull_request:
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
+    env:
+      KESTREL_UPDATE_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -18,9 +24,10 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo build --release
-      - uses: actions/upload-artifact@v4
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
         with:
-          name: kestrel-${{ matrix.os }}
+          name: kestrel-windows-x64-${{ github.sha }}
           path: |
-            target/release/kestrel
             target/release/kestrel.exe
+            target/release/WebView2Loader.dll

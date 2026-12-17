@@ -12,6 +12,7 @@ pub mod privacy;
 pub mod cache;
 pub mod settings;
 pub mod tabs;
+pub mod update;
 
 pub use history::History;
 pub use memory::unload_candidates;

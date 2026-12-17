@@ -1,0 +1,41 @@
+name: Release
+# Publishes a release ONLY when a version tag (v1.2.3) is pushed. Tags are
+# pushed only after the owner approves a version; installed copies of
+# Kestrel pick the release up on their next start.
+on:
+  push:
+    tags: ["v*.*.*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      KESTREL_UPDATE_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tag must match Cargo.toml version
+        shell: bash
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "Tag ${GITHUB_REF_NAME} != Cargo.toml v$v"; exit 1; }
+      - run: cargo test
+      - run: cargo build --release
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/kestrel.exe, target/release/WebView2Loader.dll dist/
+          $h = (Get-FileHash dist/kestrel.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  kestrel.exe" | Out-File -Encoding ascii -NoNewline dist/kestrel.exe.sha256
+          Compress-Archive -Path dist/kestrel.exe, dist/WebView2Loader.dll -DestinationPath dist/kestrel-windows-x64.zip
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/kestrel.exe dist/kestrel.exe.sha256 dist/WebView2Loader.dll dist/kestrel-windows-x64.zip \
+            --title "Kestrel ${GITHUB_REF_NAME#v}" --generate-notes

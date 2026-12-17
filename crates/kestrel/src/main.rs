@@ -12,6 +12,7 @@
 mod filters;
 mod host;
 mod shield;
+mod updater;
 
 use host::Host;
 use kestrel_core::{
@@ -57,6 +58,10 @@ pub enum Ev {
     Blocked(TabId),
     /// Make sure the window is visible.
     Show,
+    /// Result of an update check (`manual` = the user asked).
+    UpdateChecked { result: Result<Option<kestrel_core::update::Available>, String>, manual: bool },
+    /// The new version was installed; restart into it.
+    UpdateInstalled(Result<(), String>),
 }
 
 #[derive(Debug)]
@@ -107,6 +112,11 @@ struct App {
     last_filter_check: std::time::Instant,
     /// Tabs whose page is currently suspended by the engine.
     suspended: std::collections::HashSet<TabId>,
+    /// Path of the running exe as launched (it is renamed during an update).
+    exe: PathBuf,
+    update: Option<kestrel_core::update::Available>,
+    /// "available" | "installing" | "error: ..." (shown in the toolbar).
+    update_state: String,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -559,6 +569,8 @@ impl App {
                 self.exit = Some(true);
             }
             "update_filters" => self.update_filters(),
+            "check_updates" => self.check_updates(true),
+            "install_update" => self.install_update(),
             "clear_history" => {
                 self.history.clear();
                 let _ = self.history.save(&self.paths.history);
@@ -602,6 +614,9 @@ impl App {
             "theme": self.settings.theme, "accent": self.settings.accent,
             "gpu": self.settings.hardware_acceleration, "cacheMb": self.settings.cache_size_mb,
             "shield": self.shield_state(),
+            "version": updater::CURRENT,
+            "update": self.update.as_ref().map(|a| json!({ "version": a.version, "notes": a.notes })),
+            "updateState": self.update_state,
         });
         log(&format!("render: {} tabs, active {:?}", self.tabs.len(), self.tabs.active_id()));
         if let Err(e) = self.chrome.evaluate_script(&format!("K.render({state})")) {
@@ -802,6 +817,59 @@ impl App {
         })
     }
 
+    fn update_repo(&self) -> String {
+        let r = self.settings.update_repo.trim();
+        if r.is_empty() { updater::DEFAULT_REPO.to_string() } else { r.to_string() }
+    }
+
+    fn check_updates(&mut self, manual: bool) {
+        let repo = self.update_repo();
+        let p = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = updater::check(&repo);
+            let _ = p.send_event(Ev::UpdateChecked { result, manual });
+        });
+    }
+
+    fn on_update_checked(&mut self, result: Result<Option<kestrel_core::update::Available>, String>, manual: bool) {
+        match result {
+            Ok(Some(a)) => {
+                log(&format!("update available: {}", a.version));
+                self.update = Some(a);
+                self.update_state = "available".into();
+            }
+            Ok(None) => {
+                log("no update");
+                if manual {
+                    self.update_state = format!("latest:{}", updater::CURRENT);
+                }
+            }
+            Err(e) => {
+                log(&format!("update check failed: {e}"));
+                if manual {
+                    self.update_state = format!("error: {e}");
+                }
+            }
+        }
+        self.render();
+    }
+
+    fn install_update(&mut self) {
+        let Some(a) = self.update.clone() else { return };
+        if !cfg!(target_os = "windows") {
+            self.update_state = "error: automatic install is Windows-only".into();
+            self.render();
+            return;
+        }
+        self.update_state = "installing".into();
+        self.render();
+        let (exe, p) = (self.exe.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            let r = updater::install(&a, &exe);
+            let _ = p.send_event(Ev::UpdateInstalled(r));
+        });
+    }
+
     fn update_filters(&mut self) {
         self.last_filter_check = std::time::Instant::now();
         let p = self.proxy.clone();
@@ -921,10 +989,8 @@ fn clear_cache_marker() -> PathBuf {
 
 /// Relaunch Kestrel (used after changing engine settings, which WebView2 only
 /// reads at startup). The new instance waits for this one's engine to exit.
-fn relaunch() {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe).arg("--restarted").spawn();
-    }
+fn relaunch(exe: &std::path::Path) {
+    let _ = std::process::Command::new(exe).arg("--restarted").spawn();
 }
 
 fn open_with_os(path: &std::path::Path) {
@@ -942,6 +1008,8 @@ fn open_with_os(path: &std::path::Path) {
 fn main() -> wry::Result<()> {
     let _ = START.set(std::time::Instant::now());
     init_log();
+    let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("kestrel.exe"));
+    updater::cleanup(&exe_path);
     log(&format!("start {:?}", std::env::args().collect::<Vec<_>>()));
     let dir = kestrel_core::data_dir();
     let paths = Paths {
@@ -1041,7 +1109,13 @@ fn main() -> wry::Result<()> {
         shield: shield::Shield::new(&settings_for_shield),
         last_filter_check: std::time::Instant::now(),
         suspended: Default::default(),
+        exe: exe_path.clone(),
+        update: None,
+        update_state: String::new(),
     };
+    if app.settings.check_for_updates {
+        app.check_updates(false);
+    }
     if filters::needs_update() {
         app.update_filters();
     }
@@ -1095,6 +1169,18 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::CacheUsage(b)) => app.on_cache_usage(b),
             Event::UserEvent(Ev::Blocked(t)) => app.on_blocked(t),
             Event::UserEvent(Ev::Show) => app.host.window.set_visible(true),
+            Event::UserEvent(Ev::UpdateChecked { result, manual }) => app.on_update_checked(result, manual),
+            Event::UserEvent(Ev::UpdateInstalled(r)) => match r {
+                Ok(()) => {
+                    log("update installed, restarting");
+                    app.exit = Some(true);
+                }
+                Err(e) => {
+                    log(&format!("update failed: {e}"));
+                    app.update_state = format!("error: {e}");
+                    app.render();
+                }
+            },
             Event::UserEvent(Ev::FiltersUpdated(bytes)) => {
                 app.shield.borrow_mut().filters.replace(&bytes);
                 app.render();
@@ -1118,7 +1204,7 @@ fn main() -> wry::Result<()> {
             app.views.clear();
             app.host.window.set_visible(false);
             if restart {
-                relaunch();
+                relaunch(&app.exe);
             }
             *control_flow = ControlFlow::Exit;
         }

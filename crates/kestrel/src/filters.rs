@@ -139,9 +139,9 @@ pub fn update_in_background(done: impl FnOnce(Vec<u8>) + Send + 'static) {
     });
 }
 
-fn download(url: &str, to: &std::path::Path) -> bool {
+pub fn download(url: &str, to: &std::path::Path) -> bool {
     let mut cmd = std::process::Command::new("curl");
-    cmd.args(["-sSfL", "--compressed", "--max-time", "90", "-o"]).arg(to).arg(url);
+    cmd.args(["-sSfL", "--compressed", "--max-time", "300", "-A", "Kestrel", "-o"]).arg(to).arg(url);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

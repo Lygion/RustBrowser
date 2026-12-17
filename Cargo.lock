@@ -1140,13 +1140,14 @@ dependencies = [
 
 [[package]]
 name = "kestrel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "adblock",
  "gtk",
  "kestrel-core",
  "serde",
  "serde_json",
+ "sha2",
  "tao",
  "webkit2gtk",
  "webview2-com",
@@ -1158,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "kestrel-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs 6.0.0",
  "serde",

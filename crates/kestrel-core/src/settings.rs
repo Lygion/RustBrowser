@@ -35,6 +35,10 @@ pub struct Settings {
     pub tracking_prevention: String,
     /// Sites where blocking is turned off (hostnames without `www.`).
     pub blocking_off_sites: Vec<String>,
+    /// Check GitHub for a new release when Kestrel opens.
+    pub check_for_updates: bool,
+    /// GitHub repo to update from ("owner/name"). Empty = the one built in.
+    pub update_repo: String,
     /// Shortcuts on the new-tab page: (title, url).
     pub speed_dial: Vec<(String, String)>,
 }
@@ -50,6 +54,8 @@ impl Default for Settings {
             hardware_acceleration: true,
             cache_size_mb: 1024,
             cache_dir: String::new(),
+            check_for_updates: true,
+            update_repo: String::new(),
             block_ads: true,
             anti_tracking: true,
             tracking_prevention: "balanced".into(),
