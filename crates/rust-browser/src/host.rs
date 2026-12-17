@@ -182,3 +182,51 @@ pub fn on_url_changed(wv: &WebView, f: impl Fn(String, bool) + 'static) {
         );
     }
 }
+
+/// Browser shortcuts pressed while a page has focus. The engine reports the
+/// real key press before the page sees it; `f` gets the command and the
+/// page never sees the key. Escape is reported as "escape" and is still
+/// passed on to the page.
+pub fn on_shortcut(wv: &WebView, f: impl Fn(&'static str) + 'static) {
+    use webview2_com::AcceleratorKeyPressedEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
+    use wry::WebViewExtWindows;
+    let controller = wv.controller();
+    let mut token = Default::default();
+    unsafe {
+        let _ = controller.add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                args.KeyEventKind(&mut kind)?;
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                    && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                {
+                    return Ok(());
+                }
+                let mut vk = 0u32;
+                args.VirtualKey(&mut vk)?;
+                if vk == 0x1B {
+                    f("escape");
+                    return Ok(());
+                }
+                let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                args.PhysicalKeyStatus(&mut status)?;
+                let down = |k: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| {
+                    (GetKeyState(k.0 as i32) as u16 & 0x8000) != 0
+                };
+                let (ctrl, shift, alt) = (down(VK_CONTROL), down(VK_SHIFT), status.IsMenuKeyDown.as_bool());
+                if let Some(cmd) = browser_core::shortcuts::command(vk, ctrl, alt, shift) {
+                    let repeat = status.WasKeyDown.as_bool();
+                    if !repeat || browser_core::shortcuts::repeats(cmd) {
+                        f(cmd);
+                    }
+                    args.SetHandled(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}

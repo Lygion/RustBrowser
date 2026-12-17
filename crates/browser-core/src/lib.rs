@@ -18,6 +18,7 @@ pub mod scriptlets;
 pub mod bookmarks;
 pub mod cache;
 pub mod settings;
+pub mod shortcuts;
 pub mod tabs;
 pub mod update;
 

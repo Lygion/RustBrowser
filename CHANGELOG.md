@@ -3,6 +3,12 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.8.1 - 2026-12-18
+
+### Security
+- **Websites can no longer trigger browser commands.** Keyboard shortcuts used to be read by a script inside each page, which meant a website could also send those commands itself, for example to turn off ad blocking, clear your history or restart the browser. Shortcuts are now read from your real key presses by the browser, before the page sees them, and a website can only send "back" and "forward" (for the mouse side buttons).
+- **The browser's own pages are checked.** Options, History, Bookmarks, the new-tab page and the toolbar only accept messages that come from the browser's own page in that tab, never from a website, and the toolbar can't be navigated away.
+
 ## 0.8.0 - 2026-12-17
 
 ### New

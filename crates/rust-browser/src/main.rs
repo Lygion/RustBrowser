@@ -61,6 +61,15 @@ const BOOKMARKS_HTML: &str = include_str!("../ui/bookmarks.html");
 /// The Bookmarks page.
 const BOOKMARKS_URL: &str = "rustbrowser://bookmarks";
 
+/// Messages from the browser's own pages come from inline HTML, never from
+/// a web, file or extension address.
+fn is_own_page_source(src: &str) -> bool {
+    let s = src.to_ascii_lowercase();
+    !["http:", "https:", "file:", "chrome-extension:", "ws:", "wss:", "blob:", "ftp:"]
+        .iter()
+        .any(|p| s.starts_with(p))
+}
+
 /// Pages the browser draws itself (no network, URL kept in the address bar).
 fn is_internal(url: &str) -> bool {
     url == NEWTAB_URL || url == OPTIONS_URL || url == HISTORY_URL || url == BOOKMARKS_URL
@@ -103,7 +112,10 @@ pub enum Ev {
 
 #[derive(Debug)]
 pub enum PageEv {
-    Ipc(String),
+    /// A message from the page: (address of the page that sent it, body).
+    Ipc(String, String),
+    /// A browser keyboard shortcut pressed while the page had focus.
+    Shortcut(&'static str),
     Title(String),
     Load {
         started: bool,
@@ -623,9 +635,9 @@ impl App {
             self.proxy.clone(),
         );
         let init = if self.settings.anti_tracking {
-            format!("{KEYMAP_JS}\n{INJECT_JS}\n{}", shield::GPC_JS)
+            format!("{INJECT_JS}\n{}", shield::GPC_JS)
         } else {
-            format!("{KEYMAP_JS}\n{INJECT_JS}")
+            INJECT_JS.to_string()
         };
         let (nav_shield, p5) = (self.shield.clone(), self.proxy.clone());
         let mut b = WebViewBuilder::new_with_web_context(&mut self.ctx)
@@ -636,7 +648,8 @@ impl App {
             .with_hotkeys_zoom(false)
             .with_initialization_script(init)
             .with_ipc_handler(move |r| {
-                let _ = p1.send_event(Ev::Page(id, PageEv::Ipc(r.into_body())));
+                let src = r.uri().to_string();
+                let _ = p1.send_event(Ev::Page(id, PageEv::Ipc(src, r.into_body())));
             })
             .with_document_title_changed_handler(move |t| {
                 let _ = p2.send_event(Ev::Page(id, PageEv::Title(t)));
@@ -683,6 +696,10 @@ impl App {
                     },
                     &self.settings.tracking_prevention,
                 );
+                let p = self.proxy.clone();
+                host::on_shortcut(&v, move |c| {
+                    let _ = p.send_event(Ev::Page(id, PageEv::Shortcut(c)));
+                });
                 let p = self.proxy.clone();
                 host::on_url_changed(&v, move |u, same_doc| {
                     let _ = p.send_event(Ev::Page(id, PageEv::Url(u, same_doc)));
@@ -1290,14 +1307,32 @@ impl App {
             return;
         }
         match ev {
-            PageEv::Ipc(body) => {
+            PageEv::Shortcut(c) => {
+                if self.tabs.active_id() != Some(id) {
+                    return;
+                }
+                if c == "escape" {
+                    self.close_popup();
+                } else {
+                    self.run(c);
+                }
+            }
+            PageEv::Ipc(src, body) => {
                 let Ok(m) = serde_json::from_str::<Value>(&body) else {
                     return;
                 };
+                // Websites can post messages too. Only the browser's own pages
+                // (inline HTML, never a web address) may use the internal-page
+                // messages below, and only while that tab shows one.
+                let own_page = is_own_page_source(&src)
+                    && self.tabs.get(id).is_some_and(|t| is_internal(&t.url));
                 match m["t"].as_str() {
-                    // Only act on shortcuts for the tab the user is looking at.
+                    // Mouse back/forward buttons: the only commands any page may send.
                     Some("cmd") if self.tabs.active_id() == Some(id) => {
-                        self.run(m["c"].as_str().unwrap_or(""))
+                        let c = m["c"].as_str().unwrap_or("");
+                        if matches!(c, "back" | "forward") {
+                            self.run(c);
+                        }
                     }
                     Some("pop_close") => self.close_popup(),
                     // Class names / ids found on the page: hide generic ad slots.
@@ -1327,11 +1362,11 @@ impl App {
                     }
                     // Searches from the built-in new-tab page. Web pages can't
                     // use this to navigate other tabs.
-                    Some("go") if self.tabs.get(id).is_some_and(|t| t.url == NEWTAB_URL) => {
+                    Some("go") if own_page && self.tabs.get(id).is_some_and(|t| t.url == NEWTAB_URL) => {
                         self.navigate(id, m["q"].as_str().unwrap_or(""))
                     }
                     // The Bookmarks page.
-                    Some(kind) if self.tabs.get(id).is_some_and(|t| t.url == BOOKMARKS_URL) => match kind {
+                    Some(kind) if own_page && self.tabs.get(id).is_some_and(|t| t.url == BOOKMARKS_URL) => match kind {
                         "bm_list" => self.send_bookmarks(id, m["q"].as_str().unwrap_or("")),
                         "bm_remove" => {
                             if self.bookmarks.remove(m["id"].as_u64().unwrap_or(0)) {
@@ -1354,7 +1389,7 @@ impl App {
                         _ => {}
                     },
                     // The History page. Web pages can't read or change history.
-                    Some(kind) if self.tabs.get(id).is_some_and(|t| t.url == HISTORY_URL) => match kind {
+                    Some(kind) if own_page && self.tabs.get(id).is_some_and(|t| t.url == HISTORY_URL) => match kind {
                         "hist_list" => self.send_history(id, m["q"].as_str().unwrap_or("")),
                         "hist_remove" => {
                             if self.history.remove(m["url"].as_str().unwrap_or("")) {
@@ -1384,7 +1419,7 @@ impl App {
                         _ => {}
                     },
                     // The Options page. Web pages can't change settings.
-                    Some(kind) if self.tabs.get(id).is_some_and(|t| t.url == OPTIONS_URL) => match kind {
+                    Some(kind) if own_page && self.tabs.get(id).is_some_and(|t| t.url == OPTIONS_URL) => match kind {
                         "set" => self.set_option(m["k"].as_str().unwrap_or(""), m["v"].clone()),
                         "opt_ready" => {
                             let dir = self.engine.cache_dir.clone();
@@ -1906,8 +1941,13 @@ fn main() -> wry::Result<()> {
             .with_bounds(rect(0.0, 0.0, size.width, if bm_bar { BAR_H + BM_BAR_H } else { BAR_H }))
             .with_background_color(bg_color(&settings.theme))
             .with_hotkeys_zoom(false)
+            // The toolbar is our own inline page: it never navigates away,
+            // and only it may send toolbar messages.
+            .with_navigation_handler(|url| is_own_page_source(&url))
             .with_ipc_handler(move |r| {
-                let _ = p.send_event(Ev::Chrome(r.into_body()));
+                if is_own_page_source(&r.uri().to_string()) {
+                    let _ = p.send_event(Ev::Chrome(r.into_body()));
+                }
             });
         match host.build(host::platform_builder(b, &engine)) {
             Ok(c) => {
