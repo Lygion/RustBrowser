@@ -94,7 +94,10 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 #upd.err{background:#c0392b;color:#fff}
 #upd.busy{opacity:.7}
 #shield{width:auto;min-width:30px;padding:0 7px;gap:4px;display:flex;align-items:center;color:var(--acc);font-size:12px;font-variant-numeric:tabular-nums}
-#shield svg,#opts svg{width:16px;height:16px}
+#shield svg,#opts svg,#bw svg{width:16px;height:16px}
+#bw.open{background:var(--hover,rgba(255,255,255,.08));color:var(--acc)}
+#bw.busy svg{opacity:.45}
+#bw.err{color:#e5786d}
 #shield.off{color:var(--mut)}
 #shield.off svg{opacity:.5}
 #pal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45)}
@@ -146,6 +149,7 @@ body.fs #bar{display:none}
     <span id="zoom"></span>
     <button id="mgd"><i></i><span></span></button>
     <button id="upd"></button>
+    <button class="b" id="bw" title="Bitwarden password manager" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.4"/></svg></button>
     <button class="b" id="shield" title="Shield"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span id="bn"></span></button>
     <button class="b" id="opts" title="Options (Ctrl+,)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
     <button class="b" id="menu" title="Everything (Ctrl+K)">&#8943;</button>
@@ -362,6 +366,20 @@ $("fwd").onclick = () => cmd("forward");
 $("rel").onclick = () => { const a = S.tabs.find((t) => t.id === S.active); cmd(a && a.loading ? "stop" : "reload"); };
 $("menu").onclick = () => K.openPalette();
 $("opts").onclick = () => cmd("options");
+$("bw").onclick = () => cmd("bitwarden");
+function renderBitwarden() {
+  const b = S.bw || {}, el = $("bw");
+  el.hidden = !b.on;
+  el.classList.toggle("open", !!b.open);
+  el.classList.toggle("busy", b.status === "installing");
+  el.classList.toggle("err", (b.status || "").startsWith("error"));
+  el.title = b.status === "installing" ? "Bitwarden is being installed…"
+    : (b.status || "").startsWith("error") ? "Bitwarden could not start (" + b.status.slice(7) + "). Click to try again."
+    : "Bitwarden password manager";
+}
+// Clicking anywhere else in the toolbar, or Escape, closes the Bitwarden pop-up.
+document.addEventListener("pointerdown", (e) => { if (S.bw && S.bw.open && !e.target.closest("#bw")) send({ t: "pop_close" }); }, true);
+window.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.bw && S.bw.open) send({ t: "pop_close" }); }, true);
 $("shield").onclick = () => cmd(S.shield && S.shield.global ? "shield_site" : "shield_global");
 $("upd").onclick = () => {
   const st = S.updateState || "";
@@ -417,7 +435,7 @@ const COMMANDS = [
   ["Toggle light / dark theme", "toggle_theme", ""], ["Toggle fullscreen", "fullscreen", "F11"],
   ["Developer tools", "devtools", "F12"], ["Clear browsing history", "clear_history", ""],
   ["Clear site cache (restarts)", "clear_cache", ""], ["Restart Rust Browser", "restart", ""],
-  ["Options (all settings)", "options", "Ctrl+,"], ["History", "history", "Ctrl+H"], ["Bookmark this page / remove bookmark", "bookmark", "Ctrl+D"], ["Bookmarks", "bookmarks", "Ctrl+Shift+O"], ["Show / hide bookmarks bar", "bookmarks_bar", "Ctrl+Shift+B"], ["Report a bug or suggest something (feedback)", "feedback", ""], ["Open settings file", "open_settings", ""],
+  ["Options (all settings)", "options", "Ctrl+,"], ["History", "history", "Ctrl+H"], ["Bookmark this page / remove bookmark", "bookmark", "Ctrl+D"], ["Bookmarks", "bookmarks", "Ctrl+Shift+O"], ["Show / hide bookmarks bar", "bookmarks_bar", "Ctrl+Shift+B"], ["Report a bug or suggest something (feedback)", "feedback", ""], ["Bitwarden password manager (passwords, vault)", "bitwarden", ""], ["Open settings file", "open_settings", ""],
 ];
 let items = [], sel = 0, hist = [], cacheInfo = null;
 function sizeMb(p) { const [n, u] = p.split(" "); return +n * (u === "GB" ? 1024 : 1); }
@@ -579,6 +597,7 @@ window.K = {
     renderManaged();
     renderWindow();
     renderBookmarks();
+    renderBitwarden();
     if ($("pal").classList.contains("on")) buildItems();
   },
   blocked(n) { if (S.shield) { S.shield.blocked = n; renderShield(); } },

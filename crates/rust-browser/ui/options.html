@@ -50,7 +50,7 @@ button.primary{background:var(--acc);border-color:var(--acc);color:#0b0d10;font-
 <body>
 <nav>
   <h1>OPTIONS</h1><div class="by">Rust Browser · By Lygion</div>
-  <a href="#privacy">Privacy</a><a href="#general">General</a><a href="#appearance">Appearance</a>
+  <a href="#privacy">Privacy</a><a href="#passwords">Passwords</a><a href="#general">General</a><a href="#appearance">Appearance</a>
   <a href="#performance">Performance &amp; cache</a><a href="#shield">Ad &amp; tracker blocking</a>
   <a href="#updates">Updates</a><a href="#about">Setup &amp; about</a>
 </nav>
@@ -60,9 +60,15 @@ button.primary{background:var(--acc);border-color:var(--acc);color:#0b0d10;font-
   <h2 id="privacy">Privacy</h2>
   <div class="card">
     <div class="row" id="r-private"><div class="l"><b>Privacy mode</b><small>When the browser closes, your history and open tabs are forgotten. Next time it starts with a fresh new tab.</small></div><label class="sw"><input type="checkbox" data-k="private_mode"><span></span></label></div>
-    <div class="row" id="r-sitedata"><div class="l"><b>Also clear cookies and site data on close</b><small>Signs you out of websites every time. The site cache is kept, so pages still load fast.</small></div><label class="sw"><input type="checkbox" data-k="clear_site_data_on_close"><span></span></label></div>
+    <div class="row" id="r-sitedata"><div class="l"><b>Also clear cookies and site data on close</b><small>Signs you out of websites, and Bitwarden, every time. The site cache is kept, so pages still load fast.</small></div><label class="sw"><input type="checkbox" data-k="clear_site_data_on_close"><span></span></label></div>
     <div class="row" id="r-managed" hidden><div class="l"><b>Privacy mode is not available</b><small id="managedwhy"></small></div></div>
     <div class="row"><div class="l"><b>Clear browsing history now</b><small>Removes every visited page from history and address bar suggestions.</small></div><button data-cmd="clear_history">Clear history</button></div>
+  </div>
+
+  <h2 id="passwords">Passwords</h2>
+  <div class="card">
+    <div class="row"><div class="l"><b>Bitwarden password manager <span class="tag">restart</span></b><small>The official Bitwarden extension: fills and saves logins, generates passwords, and opens your vault from the lock button in the toolbar. Sign in with your Bitwarden account.</small></div><label class="sw"><input type="checkbox" data-k="bitwarden"><span></span></label></div>
+    <div class="row" id="r-bw"><div class="l"><b>Bitwarden <span id="bwver"></span></b><small id="bwstate"></small></div><button data-cmd="bitwarden_reinstall">Get latest version</button></div>
   </div>
 
   <h2 id="general">General</h2>
@@ -118,7 +124,7 @@ let CFG = __CONFIG__;
 const $ = (id) => document.getElementById(id);
 const send = (o) => window.ipc.postMessage(JSON.stringify(o));
 const ENGINES = [...$("engine").options].map((o) => o.value).filter((v) => v !== "custom");
-const NAMES = { hardware_acceleration: "hardware acceleration", cache_size_mb: "site cache size", cache_dir: "site cache folder", anti_tracking: "anti-tracking", tracking_prevention: "tracking prevention level" };
+const NAMES = { hardware_acceleration: "hardware acceleration", cache_size_mb: "site cache size", cache_dir: "site cache folder", anti_tracking: "anti-tracking", tracking_prevention: "tracking prevention level", bitwarden: "Bitwarden" };
 let savedT = 0;
 function flash() { $("saved").classList.add("on"); clearTimeout(savedT); savedT = setTimeout(() => $("saved").classList.remove("on"), 1200); }
 function set(k, v) { send({ t: "set", k, v }); flash(); }
@@ -163,6 +169,13 @@ function render() {
     : CFG.mode === "server" ? "This PC collects history from client browsers. Chosen in the installer."
     : "A normal browser. Nothing is reported anywhere. Chosen in the installer.";
   $("dashbtn").hidden = CFG.mode !== "server";
+  const bw = CFG.bitwarden || {};
+  $("r-bw").hidden = !s.bitwarden;
+  $("bwver").textContent = bw.version || "";
+  $("bwstate").textContent = bw.status === "installing" ? "Downloading and installing…"
+    : (bw.status || "").startsWith("error") ? "Couldn't start: " + bw.status.slice(7)
+    : bw.status === "ready" ? "Running. Getting the latest version may sign you out of Bitwarden."
+    : "Starts after a restart.";
   const r = CFG.restart || [];
   $("restart").classList.toggle("on", r.length > 0);
   $("rwhat").textContent = "Changed: " + r.map((k) => NAMES[k] || k).join(", ") + ".";

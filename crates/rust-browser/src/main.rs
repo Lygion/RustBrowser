@@ -17,6 +17,7 @@ compile_error!(
 
 mod filters;
 mod host;
+mod passwords;
 mod shield;
 mod updater;
 
@@ -90,6 +91,14 @@ pub enum Ev {
     },
     /// The new version was installed; restart into it.
     UpdateInstalled(Result<(), String>),
+    /// Bitwarden was downloaded (or failed to).
+    BitwardenDownloaded(Result<(), String>),
+    /// Bitwarden was added to the engine profile: its extension id.
+    BitwardenReady(Result<String, String>),
+    /// Close the Bitwarden pop-up.
+    PopupClose,
+    /// The Bitwarden pop-up opened a link: show it in a tab.
+    PopupLink(String),
 }
 
 #[derive(Debug)]
@@ -103,6 +112,10 @@ pub enum PageEv {
     NewWindow(String),
     /// Load this URL instead (tracking parameters removed).
     Redirect(String),
+    /// The address changed without a page load (single-page sites,
+    /// #links, back/forward within a page). `true` = the page changed it
+    /// itself, with no page load.
+    Url(String, bool),
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -166,6 +179,12 @@ struct App {
     was_maximized: bool,
     /// Resolves predicted sites' addresses ahead of navigation.
     prewarm: browser_core::prewarm::Prewarmer,
+    /// Bitwarden's extension id once it is running.
+    bw_id: Option<String>,
+    /// "" | "installing" | "ready" | "error: ..." (shown on its button).
+    bw_status: String,
+    /// The Bitwarden pop-up under its toolbar button, while open.
+    bw_popup: Option<WebView>,
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -208,6 +227,9 @@ impl App {
             // The quick switcher is drawn by the UI webview, which sits under
             // the page webview, so the page is hidden while it is open.
             let _ = v.set_visible(!self.palette_open);
+        }
+        if let Some(p) = &self.bw_popup {
+            let _ = p.set_bounds(self.popup_rect());
         }
     }
 
@@ -361,6 +383,7 @@ impl App {
             "server": self.reporter.as_ref().map(|r| r.server()).unwrap_or(""),
             "version": updater::CURRENT,
             "restart": self.settings.restart_changes(&self.running_settings),
+            "bitwarden": self.bitwarden_state(),
             "cache": self.cache_used.map(|b| json!({
                 "usedMb": (b as f64 / 1_048_576.0).round(),
                 "dir": self.engine.cache_dir.display().to_string(),
@@ -387,7 +410,7 @@ impl App {
             "private_mode", "clear_site_data_on_close", "show_bookmarks_bar", "search_url", "restore_session", "theme",
             "accent", "hardware_acceleration", "cache_size_mb", "cache_dir", "unload_idle_minutes",
             "max_loaded_background_tabs", "block_ads", "anti_tracking", "tracking_prevention",
-            "blocking_off_sites", "check_for_updates",
+            "blocking_off_sites", "check_for_updates", "bitwarden",
         ];
         if !ALLOWED.contains(&key) {
             return;
@@ -426,6 +449,137 @@ impl App {
         self.layout(); // the bookmarks bar may have been switched
         self.render();
         self.refresh_options();
+    }
+
+    // ------------------------------------------------------------ Bitwarden
+
+    /// Add Bitwarden to the engine, downloading it first if needed (or if
+    /// `reinstall`, to get the latest version).
+    fn start_bitwarden(&mut self, reinstall: bool) {
+        let dir = passwords::dir(&browser_core::data_dir());
+        if !reinstall && passwords::installed(&dir) {
+            self.register_bitwarden();
+            return;
+        }
+        if self.bw_status == "installing" {
+            return;
+        }
+        self.bw_status = "installing".into();
+        self.close_popup();
+        let p = self.proxy.clone();
+        std::thread::spawn(move || {
+            let r = passwords::download(&dir);
+            let _ = p.send_event(Ev::BitwardenDownloaded(r));
+        });
+        self.render();
+        self.refresh_options();
+    }
+
+    fn register_bitwarden(&mut self) {
+        let dir = passwords::dir(&browser_core::data_dir());
+        let p = self.proxy.clone();
+        passwords::register(&self.chrome, &dir, move |r| {
+            let _ = p.send_event(Ev::BitwardenReady(r));
+        });
+    }
+
+    fn on_bitwarden(&mut self, ev: Ev) {
+        match ev {
+            Ev::BitwardenDownloaded(Ok(())) => self.register_bitwarden(),
+            Ev::BitwardenDownloaded(Err(e)) | Ev::BitwardenReady(Err(e)) => {
+                log(&format!("bitwarden: {e}"));
+                self.bw_status = format!("error: {e}");
+            }
+            Ev::BitwardenReady(Ok(id)) => {
+                log(&format!("bitwarden ready: {id}"));
+                self.bw_id = Some(id);
+                self.bw_status = "ready".into();
+            }
+            Ev::PopupClose => self.close_popup(),
+            Ev::PopupLink(url) => {
+                self.close_popup();
+                self.new_tab(&url, true);
+            }
+            _ => {}
+        }
+        self.render();
+        self.refresh_options();
+    }
+
+    /// Under the Bitwarden button, at the right edge of the toolbar.
+    fn popup_rect(&self) -> Rect {
+        let (w, h) = self.size;
+        let y = self.bar_h() - 2.0;
+        let pw = passwords::POPUP_W.min(w);
+        let ph = passwords::POPUP_H.min((h - y - 8.0).max(200.0));
+        rect((w - pw - 8.0).max(0.0), y, pw, ph)
+    }
+
+    fn toggle_popup(&mut self) {
+        if self.bw_popup.is_some() {
+            self.close_popup();
+            return;
+        }
+        if !self.settings.bitwarden {
+            self.open_internal(OPTIONS_URL);
+            return;
+        }
+        let Some(id) = self.bw_id.clone() else {
+            if self.bw_status.starts_with("error") {
+                self.start_bitwarden(true);
+            }
+            return;
+        };
+        let page = passwords::popup_page(&passwords::dir(&browser_core::data_dir()));
+        let (p1, p2) = (self.proxy.clone(), self.proxy.clone());
+        let bounds = self.popup_rect();
+        let b = WebViewBuilder::new_with_web_context(&mut self.ctx)
+            .with_bounds(bounds)
+            .with_background_color(bg_color(&self.settings.theme))
+            .with_hotkeys_zoom(false)
+            .with_new_window_req_handler(move |url, _| {
+                let _ = p1.send_event(Ev::PopupLink(url));
+                NewWindowResponse::Deny
+            });
+        let b = host::platform_builder(b, &self.engine);
+        match self.host.build(b) {
+            Ok(v) => {
+                passwords::on_close_requested(&v, move || {
+                    let _ = p2.send_event(Ev::PopupClose);
+                });
+                let _ = v.load_url(&format!("chrome-extension://{id}/{page}"));
+                let _ = v.focus();
+                // A click in the page closes the pop-up, like in Chrome.
+                if let Some(a) = self.active_view() {
+                    let _ = a.evaluate_script("window.__rbPop = true");
+                }
+                self.bw_popup = Some(v);
+                self.render();
+            }
+            Err(e) => log(&format!("bitwarden pop-up: {e}")),
+        }
+    }
+
+    fn close_popup(&mut self) {
+        if self.bw_popup.take().is_some() {
+            if let Some(a) = self.active_view() {
+                let _ = a.evaluate_script("window.__rbPop = false");
+            }
+            if let Some(a) = self.active_view() {
+                let _ = a.focus();
+            }
+            self.render();
+        }
+    }
+
+    fn bitwarden_state(&self) -> Value {
+        let dir = passwords::dir(&browser_core::data_dir());
+        json!({
+            "on": self.settings.bitwarden,
+            "status": self.bw_status,
+            "open": self.bw_popup.is_some(),
+            "version": if passwords::installed(&dir) { passwords::version(&dir) } else { String::new() },
+        })
     }
 
     /// Delete the saved session and history files (privacy mode).
@@ -529,6 +683,10 @@ impl App {
                     },
                     &self.settings.tracking_prevention,
                 );
+                let p = self.proxy.clone();
+                host::on_url_changed(&v, move |u, same_doc| {
+                    let _ = p.send_event(Ev::Page(id, PageEv::Url(u, same_doc)));
+                });
                 if is_web {
                     let _ = v.load_url(&url);
                 }
@@ -603,6 +761,9 @@ impl App {
     fn activate(&mut self, id: TabId) {
         if self.tabs.get(id).is_none() {
             return;
+        }
+        if self.tabs.active_id() != Some(id) {
+            self.close_popup();
         }
         if let Some(v) = self.active_view()
             && self.tabs.active_id() != Some(id)
@@ -906,6 +1067,8 @@ impl App {
             "history" => self.open_internal(HISTORY_URL),
             "bookmarks" => self.open_internal(BOOKMARKS_URL),
             "bookmark" => self.toggle_bookmark(),
+            "bitwarden" => self.toggle_popup(),
+            "bitwarden_reinstall" => self.start_bitwarden(true),
             "bookmarks_bar" => self.set_option("show_bookmarks_bar", json!(!self.settings.show_bookmarks_bar)),
             "feedback" => {
                 let _ = self.chrome.evaluate_script("K.feedback()");
@@ -972,6 +1135,7 @@ impl App {
             "maximized": self.host.window.is_maximized(),
             "bookmarked": active.is_some_and(|t| self.bookmarks.contains(&t.url)),
             "bmBar": self.bm_bar_visible(),
+            "bw": self.bitwarden_state(),
             "bookmarks": self.bookmarks.items().iter().take(100)
                 .map(|b| json!({ "id": b.id, "url": b.url, "title": b.title }))
                 .collect::<Vec<_>>(),
@@ -1013,6 +1177,7 @@ impl App {
                 self.send_predictions();
             }
             "cmd" => self.run(m["c"].as_str().unwrap_or("")),
+            "pop_close" => self.close_popup(),
             "go" => {
                 if let Some(a) = self.tabs.active_id() {
                     self.navigate(a, m["q"].as_str().unwrap_or(""));
@@ -1044,6 +1209,9 @@ impl App {
             }
             "palette" => {
                 self.palette_open = m["open"].as_bool().unwrap_or(false);
+                if self.palette_open {
+                    self.close_popup();
+                }
                 self.layout();
                 if self.palette_open {
                     let dir = self.engine.cache_dir.clone();
@@ -1131,6 +1299,7 @@ impl App {
                     Some("cmd") if self.tabs.active_id() == Some(id) => {
                         self.run(m["c"].as_str().unwrap_or(""))
                     }
+                    Some("pop_close") => self.close_popup(),
                     // Class names / ids found on the page: hide generic ad slots.
                     Some("cosmetic") => {
                         let list = |k: &str| -> Vec<String> {
@@ -1230,6 +1399,7 @@ impl App {
                                 c.as_str(),
                                 "restart" | "clear_history" | "clear_cache" | "update_filters"
                                     | "check_updates" | "changelog" | "open_settings" | "dashboard"
+                                    | "bitwarden_reinstall"
                             ) {
                                 self.run(&c);
                                 self.refresh_options();
@@ -1282,6 +1452,26 @@ impl App {
                     ));
                 }
                 if !started && !internal {
+                    if let Some(r) = &self.reporter {
+                        r.report(&url, &t.title, now_ms());
+                    }
+                    self.history.visit(&url, now_ms());
+                    self.history_rev += 1;
+                }
+                self.dirty = true;
+                self.render();
+            }
+            PageEv::Url(url, same_doc) => {
+                let Some(t) = self.tabs.get_mut(id) else { return };
+                // Internal pages and the new-tab page keep their own address.
+                if !url.starts_with("http") && !url.starts_with("file:") || t.url == url {
+                    return;
+                }
+                t.url = url.clone();
+                // A page that changed its own address (no load follows) is a
+                // visit too, like in other browsers.
+                if same_doc {
+                    self.shield.borrow_mut().page_urls.insert(id, url.clone());
                     if let Some(r) = &self.reporter {
                         r.report(&url, &t.title, now_ms());
                     }
@@ -1673,6 +1863,7 @@ fn main() -> wry::Result<()> {
         gpu: settings.hardware_acceleration,
         cache_dir,
         cache_bytes: browser_core::cache::clamp_mb(settings.cache_size_mb) * 1024 * 1024,
+        extensions: settings.bitwarden,
     };
 
     log("settings, history and cache folder loaded");
@@ -1767,6 +1958,9 @@ fn main() -> wry::Result<()> {
         cache_used: None,
         was_maximized: false,
         prewarm: browser_core::prewarm::Prewarmer::new(),
+        bw_id: None,
+        bw_status: String::new(),
+        bw_popup: None,
         reporter: fleet
             .is_client()
             .then(|| browser_core::fleet::Reporter::start(&fleet, dir.join("outbox.jsonl"))),
@@ -1774,6 +1968,9 @@ fn main() -> wry::Result<()> {
     };
     if app.fleet.is_server() {
         ensure_server_running(&app.exe, &app.fleet);
+    }
+    if app.settings.bitwarden {
+        app.start_bitwarden(false);
     }
     // Your most visited sites: resolve their addresses in the background
     // so the first visit of the session skips the DNS wait.
@@ -1885,6 +2082,12 @@ fn main() -> wry::Result<()> {
                     app.render();
                 }
             },
+            Event::UserEvent(
+                ev @ (Ev::BitwardenDownloaded(_)
+                | Ev::BitwardenReady(_)
+                | Ev::PopupClose
+                | Ev::PopupLink(_)),
+            ) => app.on_bitwarden(ev),
             Event::UserEvent(Ev::FiltersUpdated(bytes)) => {
                 app.shield.borrow_mut().filters.replace(&bytes);
                 app.render();
@@ -1920,6 +2123,7 @@ fn main() -> wry::Result<()> {
             if restart && app.private() {
                 PrivateHandoff::give(&browser_core::data_dir(), &app);
             }
+            app.bw_popup = None;
             app.views.clear();
             app.host.window.set_visible(false);
             if restart {

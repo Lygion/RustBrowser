@@ -44,13 +44,16 @@ pub struct Settings {
     /// Shortcuts on the new-tab page: (title, url).
     pub speed_dial: Vec<(String, String)>,
     /// Privacy mode (standalone setups only): history and open tabs are not
-    /// kept after the browser closes. On by default.
+    /// kept after the browser closes. Off by default.
     pub private_mode: bool,
     /// With privacy mode: also clear cookies and site data (signs you out of
     /// sites) when the browser closes. The site cache is kept.
     pub clear_site_data_on_close: bool,
     /// Show the bookmarks bar under the address bar (when there are bookmarks).
     pub show_bookmarks_bar: bool,
+    /// Bitwarden password manager (the official extension, installed on
+    /// first run). Needs a restart to turn on or off.
+    pub bitwarden: bool,
 }
 
 impl Default for Settings {
@@ -72,9 +75,10 @@ impl Default for Settings {
             tracking_prevention: "balanced".into(),
             blocking_off_sites: Vec::new(),
             theme: "dark".into(),
-            private_mode: true,
+            private_mode: false,
             clear_site_data_on_close: false,
             show_bookmarks_bar: true,
+            bitwarden: true,
             speed_dial: vec![
                 ("GitHub".into(), "https://github.com".into()),
                 ("YouTube".into(), "https://youtube.com".into()),
@@ -119,6 +123,9 @@ impl Settings {
         if self.tracking_prevention != running.tracking_prevention {
             v.push("tracking_prevention");
         }
+        if self.bitwarden != running.bitwarden {
+            v.push("bitwarden");
+        }
         v
     }
 
@@ -136,7 +143,8 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
         assert_eq!(s.theme, "light");
         assert_eq!(s.unload_idle_minutes, 10);
-        assert!(s.private_mode, "privacy mode is on by default");
+        assert!(!s.private_mode, "privacy mode is off by default");
+        assert!(s.bitwarden);
         assert!(!s.clear_site_data_on_close);
     }
 

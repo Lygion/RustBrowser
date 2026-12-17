@@ -83,6 +83,8 @@ pub struct EngineOptions {
     pub gpu: bool,
     pub cache_dir: std::path::PathBuf,
     pub cache_bytes: u64,
+    /// Browser extensions (Bitwarden) on for this profile.
+    pub extensions: bool,
 }
 
 impl EngineOptions {
@@ -123,6 +125,7 @@ pub fn platform_builder<'a>(b: WebViewBuilder<'a>, opts: &EngineOptions) -> WebV
             None => b,
         };
         b.with_additional_browser_args(opts.browser_args())
+            .with_browser_extensions_enabled(opts.extensions)
             // Dark/light scrollbars and form controls to match the UI.
             .with_theme(if opts.dark { Theme::Dark } else { Theme::Light })
     }
@@ -135,5 +138,47 @@ pub fn remember_environment(wv: &WebView, opts: &EngineOptions) {
         if opts.env.borrow().is_none() {
             *opts.env.borrow_mut() = Some(wv.environment());
         }
+    }
+}
+
+/// Call `f` with the page's address whenever it changes, including changes
+/// made by the page itself (single-page sites using pushState or #links),
+/// which don't start a new page load. Also fires on back/forward.
+/// `f` gets the address and whether the page changed it itself (no load).
+pub fn on_url_changed(wv: &WebView, f: impl Fn(String, bool) + 'static) {
+    use webview2_com::{HistoryChangedEventHandler, SourceChangedEventHandler, take_pwstr};
+    use windows::core::PWSTR;
+    use wry::WebViewExtWindows;
+    let core = wv.webview();
+    let f = std::rc::Rc::new(f);
+    let read = move |c: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2| {
+        let mut p = PWSTR::null();
+        unsafe { c.Source(&mut p) }.ok().map(|_| take_pwstr(p))
+    };
+    let (f1, f2, r1, r2) = (f.clone(), f, read, read);
+    let (mut t1, mut t2) = (Default::default(), Default::default());
+    unsafe {
+        let _ = core.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |s, args| {
+                let mut new_doc = windows::core::BOOL::from(true);
+                if let Some(a) = &args {
+                    let _ = a.IsNewDocument(&mut new_doc);
+                }
+                if let Some(u) = s.as_ref().and_then(&r1) {
+                    f1(u, !new_doc.as_bool());
+                }
+                Ok(())
+            })),
+            &mut t1,
+        );
+        let _ = core.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |s, _| {
+                if let Some(u) = s.as_ref().and_then(&r2) {
+                    f2(u, false);
+                }
+                Ok(())
+            })),
+            &mut t2,
+        );
     }
 }

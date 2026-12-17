@@ -3,6 +3,17 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.8.0 - 2026-12-17
+
+### New
+- **Bitwarden password manager, built in.** Rust Browser installs the official Bitwarden extension on first start. Sign in with your Bitwarden account from the lock button in the toolbar; Bitwarden then offers your logins in sign-in fields, asks to save new ones, generates passwords and opens your vault, as it does in Chrome or Edge. Turn it off, or get the latest Bitwarden, in Options → Passwords.
+
+### Changed
+- **Privacy mode is now off by default** for new installs, so history and open tabs are kept between sessions. Turn it on in Options → Privacy. If you already use Rust Browser, your current choice is kept.
+
+### Fixed
+- **The address bar follows the page.** Sites that change their address without loading a new page (most modern web apps, and links to a section of a page) now update the address bar, history and bookmarks star as you click around.
+
 ## 0.7.0 - 2026-12-17
 
 ### New
