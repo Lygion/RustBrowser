@@ -10,3 +10,14 @@ window.addEventListener("mouseup", (e) => {
 window.addEventListener("pointerdown", () => {
   if (window.__rbPop) { window.__rbPop = false; window.ipc.postMessage('{"t":"pop_close"}'); }
 }, true);
+// Middle-click or Ctrl+click on a link: tell the browser, so the new tab
+// opens in the background like in other browsers.
+(function () {
+  const bg = (e) => {
+    const a = e.target.closest && e.target.closest("a[href]");
+    if (a && (e.button === 1 || (e.button === 0 && (e.ctrlKey || e.metaKey)))) window.ipc.postMessage('{"t":"bg_link"}');
+  };
+  window.addEventListener("auxclick", bg, true);
+  window.addEventListener("click", bg, true);
+  window.addEventListener("mousedown", (e) => { if (e.button === 1) bg(e); }, true);
+})();

@@ -218,6 +218,10 @@ struct App {
     bw_popup: Option<WebView>,
     /// An open drop-down menu (tab island or tab right-click) and its spot.
     menu: Option<Menu>,
+    /// A middle-click / Ctrl+click on a link in this tab, and when.
+    bg_click: Option<(TabId, std::time::Instant)>,
+    /// The last background tab opened, and from which tab.
+    bg_last: Option<(Option<TabId>, TabId)>,
 }
 
 /// An open drop-down menu and what it is about.
@@ -381,10 +385,31 @@ impl App {
         }
         match here {
             Some(id) if !new_tab => self.navigate(id, url),
-            _ => {
+            // Ctrl+click / middle-click: open behind the current tab.
+            Some(_) => self.open_background(url),
+            None => {
                 self.new_tab(url, true);
             }
         }
+    }
+
+    /// Open a tab next to the current one without switching to it. It
+    /// stays asleep (no page loaded, no memory used) until you click it.
+    fn open_background(&mut self, url: &str) {
+        let opener = self.tabs.active_id();
+        let id = self.tabs.open(url, true, now_ms());
+        // Several links opened from the same page line up in click order.
+        if let Some((from, last)) = self.bg_last
+            && from == opener
+            && let Some(i) = self.tabs.tabs().iter().position(|t| t.id == last)
+        {
+            // (`i` already counts the new tab, which sits before `last`.)
+            self.tabs.move_to(id, i);
+        }
+        self.bg_last = Some((opener, id));
+        self.enforce_memory_policy();
+        self.dirty = true;
+        self.render();
     }
 
     /// The History page's list (most recent first).
@@ -1646,6 +1671,8 @@ impl App {
                         }
                     }
                     Some("pop_close") => self.close_popup(),
+                    // The next new tab from this page should open in the background.
+                    Some("bg_link") => self.bg_click = Some((id, std::time::Instant::now())),
                     // Class names / ids found on the page: hide generic ad slots.
                     Some("cosmetic") => {
                         let list = |k: &str| -> Vec<String> {
@@ -1828,7 +1855,18 @@ impl App {
                 self.render();
             }
             PageEv::NewWindow(url) => {
-                if !url.is_empty() && !url.starts_with("javascript:") {
+                if url.is_empty() || url.starts_with("javascript:") {
+                    return;
+                }
+                // A middle-click or Ctrl+click on a link just before: open the
+                // tab in the background, asleep until it is clicked.
+                let background = self
+                    .bg_click
+                    .take()
+                    .is_some_and(|(tab, at)| tab == id && at.elapsed() < Duration::from_secs(2));
+                if background {
+                    self.open_background(&url);
+                } else {
                     self.new_tab(&url, true);
                 }
             }
@@ -2314,6 +2352,8 @@ fn main() -> wry::Result<()> {
         bw_status: String::new(),
         bw_popup: None,
         menu: None,
+        bg_click: None,
+        bg_last: None,
         reporter: fleet
             .is_client()
             .then(|| browser_core::fleet::Reporter::start(&fleet, dir.join("outbox.jsonl"))),

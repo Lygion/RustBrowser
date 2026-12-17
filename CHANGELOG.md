@@ -3,6 +3,11 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.1 - 2026-12-18
+
+### Changed
+- **Middle-click and Ctrl+click open links in the background.** The new tab appears next to the current one, asleep (it uses no memory until you click it), and you stay where you are. Several links opened from the same page line up in the order you clicked them. This also applies to the bookmarks bar, the Bookmarks page and the History page.
+
 ## 0.9.0 - 2026-12-18
 
 ### New
