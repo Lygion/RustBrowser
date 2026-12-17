@@ -8,6 +8,9 @@ version without one, and Rust Browser shows it before and after updating.
 ### Changed
 - **Middle-click and Ctrl+click open links in the background.** The new tab appears next to the current one, asleep (it uses no memory until you click it), and you stay where you are. Several links opened from the same page line up in the order you clicked them. This also applies to the bookmarks bar, the Bookmarks page and the History page.
 
+### Fixed
+- **The tab you were on loads when the browser starts.** After reopening the browser, the selected tab (for example a YouTube video) could stay blank, and Reload cleared the address bar. Its first load could be cancelled while the engine was still starting up. Now a blank first load is retried, Bitwarden is added a moment after startup instead of during it, Reload on a blank tab loads its address, and the address bar never goes empty.
+
 ## 0.9.0 - 2026-12-18
 
 ### New

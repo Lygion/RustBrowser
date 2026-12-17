@@ -64,6 +64,10 @@ const MENU_W: f64 = 300.0;
 /// The Bookmarks page.
 const BOOKMARKS_URL: &str = "rustbrowser://bookmarks";
 
+fn is_blank(url: &str) -> bool {
+    url.is_empty() || url == "about:blank"
+}
+
 /// A tab's name in menus.
 fn tab_label(t: &Tab) -> String {
     match t.url.as_str() {
@@ -119,6 +123,8 @@ pub enum Ev {
     BitwardenDownloaded(Result<(), String>),
     /// Bitwarden was added to the engine profile: its extension id.
     BitwardenReady(Result<String, String>),
+    /// Add Bitwarden (shortly after startup).
+    BitwardenStart,
     /// Close the Bitwarden pop-up or a drop-down menu.
     PopupClose,
     /// A choice in a drop-down menu: (sender address, message).
@@ -222,6 +228,8 @@ struct App {
     bg_click: Option<(TabId, std::time::Instant)>,
     /// The last background tab opened, and from which tab.
     bg_last: Option<(Option<TabId>, TabId)>,
+    /// Tabs whose first page is still loading (retried once if it comes up blank).
+    first_load: std::collections::HashSet<TabId>,
 }
 
 /// An open drop-down menu and what it is about.
@@ -1016,6 +1024,7 @@ impl App {
                     let _ = p.send_event(Ev::Page(id, PageEv::Url(u, same_doc)));
                 });
                 if is_web {
+                    self.first_load.insert(id);
                     let _ = v.load_url(&url);
                 }
                 if (zoom - 1.0).abs() > 0.001 {
@@ -1223,7 +1232,15 @@ impl App {
             }
             "reload" | "hard_reload" => match self.active_view() {
                 Some(v) => {
-                    let _ = v.reload();
+                    // A page that never loaded (blank) has nothing to reload:
+                    // load the tab's address instead.
+                    let shown = v.url().unwrap_or_default();
+                    let want = self.tabs.active().map(|t| t.url.clone()).unwrap_or_default();
+                    if is_blank(&shown) && want.starts_with("http") {
+                        let _ = v.load_url(&want);
+                    } else {
+                        let _ = v.reload();
+                    }
                 }
                 None => {
                     if let Some(id) = active {
@@ -1800,6 +1817,21 @@ impl App {
                 }
             }
             PageEv::Load { started, url } => {
+                // A tab's first page can be cancelled while the engine is still
+                // starting up, leaving it blank. Load it once more.
+                if !started && self.first_load.remove(&id) && is_blank(&url) {
+                    let want = self.tabs.get(id).map(|t| t.url.clone()).unwrap_or_default();
+                    if want.starts_with("http") || want.starts_with("file:") {
+                        log(&format!("tab {id}: first load came up blank, retrying"));
+                        if let Some(v) = self.views.get(&id) {
+                            let _ = v.load_url(&want);
+                        }
+                        return;
+                    }
+                }
+                if !started && !is_blank(&url) {
+                    self.first_load.remove(&id);
+                }
                 if url.starts_with("http") {
                     // (The navigation hook already recorded the page.)
                     self.apply_cosmetics(id, &url);
@@ -1815,7 +1847,9 @@ impl App {
                 // The new-tab page is inline HTML; keep showing our own URL for it.
                 let internal =
                     url.is_empty() || url.starts_with("about:") || url.starts_with("data:");
-                if !(internal && is_internal(&t.url)) {
+                // A blank page never replaces a web address either: the
+                // address bar keeps showing what the tab is for.
+                if !(internal && (is_internal(&t.url) || t.url.starts_with("http"))) {
                     t.url = url.clone();
                 }
                 if !started {
@@ -2354,6 +2388,7 @@ fn main() -> wry::Result<()> {
         menu: None,
         bg_click: None,
         bg_last: None,
+        first_load: Default::default(),
         reporter: fleet
             .is_client()
             .then(|| browser_core::fleet::Reporter::start(&fleet, dir.join("outbox.jsonl"))),
@@ -2363,7 +2398,13 @@ fn main() -> wry::Result<()> {
         ensure_server_running(&app.exe, &app.fleet);
     }
     if app.settings.bitwarden {
-        app.start_bitwarden(false);
+        // Bitwarden is added a moment after startup, so installing the
+        // extension doesn't compete with (or cancel) the first page load.
+        let p = proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = p.send_event(Ev::BitwardenStart);
+        });
     }
     // Your most visited sites: resolve their addresses in the background
     // so the first visit of the session skips the DNS wait.
@@ -2482,6 +2523,7 @@ fn main() -> wry::Result<()> {
                 | Ev::PopupLink(_)),
             ) => app.on_bitwarden(ev),
             Event::UserEvent(Ev::Menu(src, body)) => app.on_menu(&src, &body),
+            Event::UserEvent(Ev::BitwardenStart) => app.start_bitwarden(false),
             Event::UserEvent(Ev::FiltersUpdated(bytes)) => {
                 app.shield.borrow_mut().filters.replace(&bytes);
                 app.render();
