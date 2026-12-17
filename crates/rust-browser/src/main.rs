@@ -51,10 +51,13 @@ const NEWTAB_HTML: &str = include_str!("../ui/newtab.html");
 const OPTIONS_HTML: &str = include_str!("../ui/options.html");
 /// The Options page (all settings in one place).
 const OPTIONS_URL: &str = "rustbrowser://options";
+const HISTORY_HTML: &str = include_str!("../ui/history.html");
+/// The History page.
+const HISTORY_URL: &str = "rustbrowser://history";
 
 /// Pages the browser draws itself (no network, URL kept in the address bar).
 fn is_internal(url: &str) -> bool {
-    url == NEWTAB_URL || url == OPTIONS_URL
+    url == NEWTAB_URL || url == OPTIONS_URL || url == HISTORY_URL
 }
 const CHANGELOG_MD: &str = include_str!("../../../CHANGELOG.md");
 
@@ -219,8 +222,49 @@ impl App {
                 let cfg = self.options_state().to_string().replace("</", "<\\/");
                 Some(OPTIONS_HTML.replace("__ACCENT__", &self.safe_accent()).replace("__CONFIG__", &cfg))
             }
+            HISTORY_URL => {
+                let cfg = json!({ "theme": self.settings.theme, "private": self.private() });
+                Some(HISTORY_HTML.replace("__ACCENT__", &self.safe_accent()).replace("__CONFIG__", &cfg.to_string()))
+            }
             _ => None,
         }
+    }
+
+    /// The History page's list (most recent first).
+    fn send_history(&self, id: TabId, q: &str) {
+        let rows: Vec<Value> = self
+            .history
+            .recent(q, 2000)
+            .into_iter()
+            .map(|e| json!({ "url": e.url, "title": e.title, "visits": e.visits, "last_ms": e.last_ms }))
+            .collect();
+        if let Some(v) = self.views.get(&id) {
+            let s = Value::Array(rows).to_string().replace("</", "<\\/");
+            let _ = v.evaluate_script(&format!("window.HIST && HIST.show({s})"));
+        }
+    }
+
+    /// Bug report / suggestion: open a pre-filled GitHub issue in a new tab.
+    fn feedback(&mut self, kind: &str, title: &str, text: &str, with_details: bool) {
+        let repo = if self.settings.update_repo.trim().is_empty() {
+            updater::DEFAULT_REPO.to_string()
+        } else {
+            self.settings.update_repo.trim().to_string()
+        };
+        if title.trim().is_empty() || !repo.contains('/') {
+            return;
+        }
+        let details = with_details.then(|| {
+            format!(
+                "- Rust Browser: {}\n- Setup type: {}\n- Windows ({})\n- WebView2: {}",
+                updater::CURRENT,
+                self.fleet.mode,
+                std::env::consts::ARCH,
+                wry::webview_version().unwrap_or_else(|_| "unknown".into()),
+            )
+        });
+        let url = browser_core::feedback::issue_url(&repo, kind, title, text, details.as_deref());
+        self.new_tab(&url, true);
     }
 
     fn safe_accent(&self) -> String {
@@ -316,12 +360,13 @@ impl App {
         let _ = std::fs::remove_file(&self.paths.history);
     }
 
-    fn open_options(&mut self) {
-        let existing = self.tabs.tabs().iter().find(|t| t.url == OPTIONS_URL).map(|t| t.id);
+    /// Switch to an open Options / History tab, or open one.
+    fn open_internal(&mut self, url: &str) {
+        let existing = self.tabs.tabs().iter().find(|t| t.url == url).map(|t| t.id);
         match existing {
             Some(id) => self.activate(id),
             None => {
-                self.new_tab(OPTIONS_URL, true);
+                self.new_tab(url, true);
             }
         }
     }
@@ -778,7 +823,11 @@ impl App {
                 }
             }
             "changelog" => self.show_whats_new(false),
-            "options" => self.open_options(),
+            "options" => self.open_internal(OPTIONS_URL),
+            "history" => self.open_internal(HISTORY_URL),
+            "feedback" => {
+                let _ = self.chrome.evaluate_script("K.feedback()");
+            }
             "dashboard" => {
                 if self.fleet.is_server() {
                     ensure_server_running(&self.exe, &self.fleet);
@@ -943,6 +992,12 @@ impl App {
                     let _ = v.focus();
                 }
             }
+            "feedback" => self.feedback(
+                m["kind"].as_str().unwrap_or("bug"),
+                m["title"].as_str().unwrap_or(""),
+                m["text"].as_str().unwrap_or(""),
+                m["sys"].as_bool().unwrap_or(true),
+            ),
             // Title bar: the window has no system frame, the UI draws it.
             "win" => {
                 use tao::window::ResizeDirection as D;
@@ -1013,6 +1068,36 @@ impl App {
                     Some("go") if self.tabs.get(id).is_some_and(|t| t.url == NEWTAB_URL) => {
                         self.navigate(id, m["q"].as_str().unwrap_or(""))
                     }
+                    // The History page. Web pages can't read or change history.
+                    Some(kind) if self.tabs.get(id).is_some_and(|t| t.url == HISTORY_URL) => match kind {
+                        "hist_list" => self.send_history(id, m["q"].as_str().unwrap_or("")),
+                        "hist_remove" => {
+                            if self.history.remove(m["url"].as_str().unwrap_or("")) {
+                                self.history_rev += 1;
+                                self.dirty = true;
+                            }
+                        }
+                        "hist_clear" => {
+                            self.history.clear();
+                            self.history_rev += 1;
+                            self.dirty = true;
+                            self.send_history(id, "");
+                        }
+                        "hist_open" => {
+                            let url = m["url"].as_str().unwrap_or("").to_string();
+                            if url.starts_with("http") || url.starts_with("file:") {
+                                if m["tab"].as_bool().unwrap_or(false) {
+                                    // Opens in the background, loaded when clicked.
+                                    self.tabs.open(&url, true, now_ms());
+                                    self.dirty = true;
+                                    self.render();
+                                } else {
+                                    self.navigate(id, &url);
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
                     // The Options page. Web pages can't change settings.
                     Some(kind) if self.tabs.get(id).is_some_and(|t| t.url == OPTIONS_URL) => match kind {
                         "set" => self.set_option(m["k"].as_str().unwrap_or(""), m["v"].clone()),

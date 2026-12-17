@@ -12,6 +12,26 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 #tabs{display:flex;flex:1 1 auto;min-width:0;height:38px;padding:5px 6px 0;gap:3px;overflow:hidden}
 #grip{flex:0 0 48px}
 #win{display:flex;flex:none}
+#fbtn{flex:none;width:38px;height:38px;border:0;background:none;color:var(--mut);display:grid;place-items:center}
+#fbtn:hover{background:var(--tabh);color:var(--fg)}
+#fbtn svg{width:16px;height:16px}
+/* Feedback: report a bug or suggest something (goes to GitHub Issues). */
+#fb{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:6}
+#fb.on{display:block}
+#fbbox{width:min(560px,92vw);margin:70px auto 0;background:var(--bar);border:1px solid var(--line);border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.5);padding:18px 22px;user-select:text;-webkit-user-select:text}
+#fbbox h1{margin:0 0 4px;font-size:18px}
+#fbbox p{margin:0 0 14px;color:var(--mut);font-size:12px}
+.fbkind{display:flex;gap:8px;margin-bottom:12px}
+.fbkind button{flex:1;height:34px;border-radius:8px;border:1px solid var(--line);background:var(--tab);color:var(--fg);font-size:13px}
+.fbkind button.on{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+#fbbox input,#fbbox textarea{width:100%;margin-bottom:10px;padding:9px 12px;border-radius:8px;border:1px solid var(--line);background:var(--tab);color:var(--fg);font:13px system-ui,"Segoe UI",sans-serif;outline:none}
+#fbbox input:focus,#fbbox textarea:focus{border-color:var(--acc)}
+#fbbox textarea{height:140px;resize:vertical}
+#fbbox label{display:flex;align-items:center;gap:8px;color:var(--mut);font-size:12px}
+#fbfoot{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+#fbfoot button{height:32px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--tab);color:var(--fg);font-size:13px}
+#fbfoot button.primary{background:var(--acc);border-color:var(--acc);color:#0b0d10;font-weight:600}
+#fbfoot button:disabled{opacity:.5}
 #win button{width:46px;height:38px;border:0;background:none;color:var(--fg);font:10px "Segoe Fluent Icons","Segoe MDL2 Assets";display:grid;place-items:center}
 #win button:hover{background:var(--tabh)}
 #win #wclose:hover{background:#c42b1c;color:#fff}
@@ -96,6 +116,7 @@ body.fs #bar{display:none}
   <div id="top">
     <div id="tabs"></div>
     <div id="grip"></div>
+    <button id="fbtn" title="Report a bug or suggest something"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v4"/><path d="M12 14h.01"/></svg></button>
     <div id="win">
       <button id="wmin" title="Minimize">&#xE921;</button>
       <button id="wmax" title="Maximize">&#xE922;</button>
@@ -116,6 +137,15 @@ body.fs #bar{display:none}
   </div>
 </div>
 <div id="cl"><div id="clbox"><div id="clhead"><h1 id="clt"></h1><div id="cls"></div></div><div id="clbody"></div><div id="clfoot"><button id="cllater">Later</button><button id="clgo" class="primary">Update and restart</button></div></div></div>
+<div id="fb"><div id="fbbox">
+  <h1>Send feedback</h1>
+  <p>This opens a new issue on Rust Browser's GitHub page, already filled in. Check it and press "Create" there (a free GitHub account is needed).</p>
+  <div class="fbkind"><button id="fbbug" class="on">&#128027; Report a bug</button><button id="fbidea">&#128161; Suggest something</button></div>
+  <input id="fbtitle" maxlength="120" placeholder="Short summary" spellcheck="true">
+  <textarea id="fbtext" placeholder="What happened, and what did you expect? Steps to repeat it help a lot." spellcheck="true"></textarea>
+  <label><input type="checkbox" id="fbsys" checked style="width:auto;margin:0"> Include version and setup type (no browsing history or personal data)</label>
+  <div id="fbfoot"><button id="fbcancel">Cancel</button><button id="fbsend" class="primary">Continue on GitHub</button></div>
+</div></div>
 <div id="pal"><div id="pbox"><input id="pq" placeholder="Switch tab, search history, run a command… (try: cache 2gb)" spellcheck="false" autocomplete="off"><div id="pl"></div></div></div>
 <script>
 window.addEventListener("error", (e) => { try { window.ipc.postMessage(JSON.stringify({ t: "jserr", m: String(e.message) + " @" + e.lineno })); } catch (_) {} });
@@ -148,7 +178,7 @@ function icon(t) {
 const tabEls = new Map(); // id -> element
 const plus = document.createElement("button");
 plus.id = "plus"; plus.textContent = "+"; plus.title = "New tab (Ctrl+T)";
-function tabTitle(t) { return t.url === "rustbrowser://options" ? "Options" : t.title || (t.url === "rustbrowser://newtab" ? "New Tab" : t.url) || "New Tab"; }
+function tabTitle(t) { return t.url === "rustbrowser://options" ? "Options" : t.url === "rustbrowser://history" ? "History" : t.title || (t.url === "rustbrowser://newtab" ? "New Tab" : t.url) || "New Tab"; }
 function makeTab(t) {
   const el = document.createElement("div");
   el.dataset.id = t.id;
@@ -333,7 +363,7 @@ const COMMANDS = [
   ["Toggle light / dark theme", "toggle_theme", ""], ["Toggle fullscreen", "fullscreen", "F11"],
   ["Developer tools", "devtools", "F12"], ["Clear browsing history", "clear_history", ""],
   ["Clear site cache (restarts)", "clear_cache", ""], ["Restart Rust Browser", "restart", ""],
-  ["Options (all settings)", "options", "Ctrl+,"], ["Open settings file", "open_settings", ""],
+  ["Options (all settings)", "options", "Ctrl+,"], ["History", "history", "Ctrl+H"], ["Report a bug or suggest something (feedback)", "feedback", ""], ["Open settings file", "open_settings", ""],
 ];
 let items = [], sel = 0, hist = [], cacheInfo = null;
 function sizeMb(p) { const [n, u] = p.split(" "); return +n * (u === "GB" ? 1024 : 1); }
@@ -425,6 +455,48 @@ $("clgo").onclick = () => { closeChangelog(); cmd("install_update"); };
 $("cl").addEventListener("mousedown", (e) => { if (e.target.id === "cl") closeChangelog(); });
 window.addEventListener("keydown", (e) => { if (clOpen && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeChangelog(); } }, true);
 
+// ---------- feedback ----------
+let fbOpen = false, fbKind = "bug";
+function setFbKind(k) {
+  fbKind = k;
+  $("fbbug").classList.toggle("on", k === "bug"); $("fbidea").classList.toggle("on", k === "idea");
+  $("fbtext").placeholder = k === "bug" ? "What happened, and what did you expect? Steps to repeat it help a lot."
+    : "What would you like Rust Browser to do, and why?";
+  checkFb();
+}
+function checkFb() { $("fbsend").disabled = !$("fbtitle").value.trim(); }
+function openFeedback() {
+  if ($("pal").classList.contains("on")) K.closePalette();
+  fbOpen = true; $("fb").classList.add("on");
+  send({ t: "palette", open: true });
+  checkFb(); setTimeout(() => $("fbtitle").focus(), 0);
+}
+function closeFeedback() {
+  if (!fbOpen) return;
+  fbOpen = false; $("fb").classList.remove("on");
+  send({ t: "palette", open: false }); send({ t: "focus_page" });
+}
+$("fbtn").onclick = openFeedback;
+$("fbbug").onclick = () => setFbKind("bug");
+$("fbidea").onclick = () => setFbKind("idea");
+$("fbtitle").addEventListener("input", checkFb);
+$("fbcancel").onclick = closeFeedback;
+$("fbsend").onclick = () => {
+  const title = $("fbtitle").value.trim();
+  if (!title) return;
+  send({ t: "feedback", kind: fbKind, title, text: $("fbtext").value, sys: $("fbsys").checked });
+  $("fbtitle").value = ""; $("fbtext").value = "";
+  closeFeedback();
+};
+$("fb").addEventListener("mousedown", (e) => { if (e.target.id === "fb") closeFeedback(); });
+window.addEventListener("keydown", (e) => {
+  if (!fbOpen) return;
+  // Typing here must not trigger browser shortcuts (this listener runs first).
+  e.stopImmediatePropagation();
+  if (e.key === "Escape") { e.preventDefault(); closeFeedback(); }
+  else if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); $("fbsend").click(); }
+}, true);
+
 // ---------- global keys inside the chrome ----------
 window.addEventListener("keydown", (e) => {
   if ($("pal").classList.contains("on") && (e.key === "Escape")) return;
@@ -465,6 +537,7 @@ window.K = {
   predictions(list) { PRED = list; },
   cacheInfo(info) { cacheInfo = info; if ($("pal").classList.contains("on")) buildItems(); },
   // {title, sub, md, mode: "update" | "info"}
+  feedback() { openFeedback(); },
   changelog(c) {
     if ($("pal").classList.contains("on")) K.closePalette();
     $("clt").textContent = c.title; $("cls").textContent = c.sub || "";

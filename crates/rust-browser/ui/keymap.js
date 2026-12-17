@@ -18,6 +18,7 @@
     "mod+shift+d": "duplicate_tab",
     "alt+home": "home",
     "mod+,": "options",
+    "mod+h": "history",
   };
   for (let i = 1; i <= 8; i++) MAP["mod+" + i] = "tab_" + i;
   MAP["mod+9"] = "tab_last";

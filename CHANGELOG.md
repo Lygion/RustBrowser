@@ -3,6 +3,12 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.6.0 - 2026-12-17
+
+### New
+- **Feedback button.** A speech-bubble button next to minimize, maximize and close lets you **report a bug** or **suggest something**. Write a summary and details, then "Continue on GitHub" opens a filled-in issue on the Rust Browser repository (labelled bug or enhancement) for you to check and submit. Version and setup type are added unless you untick it; no history or personal data is sent.
+- **History page.** `Ctrl+H`, or `Ctrl+K` → "History": everything you've visited, newest first and grouped by day, with search. Click to open (`Ctrl`+click or middle-click for a new tab), remove single pages with ×, or clear it all. In privacy mode it shows a reminder that history is forgotten on close.
+
 ## 0.5.0 - 2026-12-17
 
 ### New

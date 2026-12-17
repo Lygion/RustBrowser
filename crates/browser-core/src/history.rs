@@ -62,6 +62,30 @@ impl History {
         hits.into_iter().take(limit).map(|(e, _)| e).collect()
     }
 
+    /// For the History page: most recently visited first, optionally
+    /// filtered by words matched against URL and title.
+    pub fn recent(&self, query: &str, limit: usize) -> Vec<&Entry> {
+        let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
+        let mut hits: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                let hay = format!("{} {}", e.url, e.title).to_lowercase();
+                words.iter().all(|w| hay.contains(w.as_str()))
+            })
+            .collect();
+        hits.sort_by_key(|e| std::cmp::Reverse(e.last_ms));
+        hits.truncate(limit);
+        hits
+    }
+
+    /// Forget one page.
+    pub fn remove(&mut self, url: &str) -> bool {
+        let n = self.entries.len();
+        self.entries.retain(|e| e.url != url);
+        self.entries.len() != n
+    }
+
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
@@ -85,6 +109,21 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_and_remove() {
+        let mut h = History::default();
+        h.visit("https://a.test/", 1);
+        h.visit("https://b.test/", 3);
+        h.visit("https://a.test/", 5);
+        h.set_title("https://b.test/", "Bee page");
+        let r: Vec<&str> = h.recent("", 10).iter().map(|e| e.url.as_str()).collect();
+        assert_eq!(r, ["https://a.test/", "https://b.test/"]);
+        assert_eq!(h.recent("bee", 10).len(), 1);
+        assert!(h.remove("https://a.test/"));
+        assert!(!h.remove("https://a.test/"));
+        assert_eq!(h.recent("", 10).len(), 1);
+    }
 
     #[test]
     fn ranks_frequent_and_recent() {
