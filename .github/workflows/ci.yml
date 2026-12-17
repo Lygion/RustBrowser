@@ -52,7 +52,8 @@ jobs:
           $dir = "$env:LOCALAPPDATA\Programs\Rust Browser"
           $silent = '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
           # Server: writes mode.json, starts the collector, adds the sign-in shortcut.
-          Start-Process dist\RustBrowser-Setup.exe -ArgumentList ($silent + '/MODE=server','/PORT=8799','/KEY=ci-test-key-123','/FIREWALL=0') -Wait
+          # (Not -Wait: it would also wait for the collector the installer starts.)
+          (Start-Process dist\RustBrowser-Setup.exe -ArgumentList ($silent + '/MODE=server','/PORT=8799','/KEY=ci-test-key-123','/FIREWALL=0') -PassThru).WaitForExit()
           Get-Content "$dir\mode.json"
           if ((Get-Content "$dir\mode.json" -Raw) -notmatch '"mode":"server","port":8799,"key":"ci-test-key-123"') { throw "bad server mode.json" }
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\Rust Browser Server.lnk")) { throw "no startup shortcut" }
