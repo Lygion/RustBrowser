@@ -1,0 +1,22 @@
+name: Cache benchmark
+# Run by hand: measures page loads with and without the engine cache
+# switches and the ad-blocking request hook, on a real WebView2.
+on:
+  workflow_dispatch:
+jobs:
+  bench:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Benchmark
+        shell: pwsh
+        run: |
+          cargo build --release --example cachebench
+          for ($i = 1; $i -le 3; $i++) {
+            "--- round $i ---"
+            $p = Start-Process target\release\examples\cachebench.exe -PassThru -NoNewWindow -RedirectStandardOutput "out$i.txt"
+            if (-not $p.WaitForExit(180000)) { $p.Kill(); "timed out" }
+            Get-Content "out$i.txt"
+          }
