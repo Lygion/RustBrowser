@@ -123,6 +123,8 @@ pub enum Ev {
     BitwardenDownloaded(Result<(), String>),
     /// Bitwarden was added to the engine profile: its extension id.
     BitwardenReady(Result<String, String>),
+    /// Show the latest blocked-request count in the toolbar.
+    FlushBlocked,
     /// Add Bitwarden (shortly after startup).
     BitwardenStart,
     /// Close the Bitwarden pop-up or a drop-down menu.
@@ -234,6 +236,7 @@ struct App {
     /// The window's normal (not maximized) spot and size, saved on close.
     placement: Option<browser_core::placement::Placement>,
     placement_dirty: bool,
+    blocked_flush_pending: bool,
 }
 
 /// An open drop-down menu and what it is about.
@@ -2057,8 +2060,24 @@ impl App {
         });
     }
 
-    fn on_blocked(&self, tab: TabId) {
-        if self.chrome_ready && self.tabs.active_id() == Some(tab) {
+    /// A request was blocked. The toolbar's counter is updated at most four
+    /// times a second: ad-heavy pages block hundreds of requests while they
+    /// load, and updating the toolbar for each one slowed the page down.
+    fn on_blocked(&mut self, tab: TabId) {
+        if !self.chrome_ready || self.tabs.active_id() != Some(tab) || self.blocked_flush_pending {
+            return;
+        }
+        self.blocked_flush_pending = true;
+        let p = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = p.send_event(Ev::FlushBlocked);
+        });
+    }
+
+    fn flush_blocked(&mut self) {
+        self.blocked_flush_pending = false;
+        if let Some(tab) = self.tabs.active_id() {
             let n = self.shield.borrow().blocked.get(&tab).copied().unwrap_or(0);
             let _ = self.chrome.evaluate_script(&format!("K.blocked({n})"));
         }
@@ -2456,6 +2475,7 @@ fn main() -> wry::Result<()> {
         first_load: Default::default(),
         placement,
         placement_dirty: false,
+        blocked_flush_pending: false,
         reporter: fleet
             .is_client()
             .then(|| browser_core::fleet::Reporter::start(&fleet, dir.join("outbox.jsonl"))),
@@ -2591,6 +2611,7 @@ fn main() -> wry::Result<()> {
             ) => app.on_bitwarden(ev),
             Event::UserEvent(Ev::Menu(src, body)) => app.on_menu(&src, &body),
             Event::UserEvent(Ev::BitwardenStart) => app.start_bitwarden(false),
+            Event::UserEvent(Ev::FlushBlocked) => app.flush_blocked(),
             Event::UserEvent(Ev::FiltersUpdated(bytes)) => {
                 app.shield.borrow_mut().filters.replace(&bytes);
                 app.render();

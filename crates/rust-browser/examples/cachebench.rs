@@ -35,7 +35,11 @@ struct Counters {
 }
 
 fn serve(c: Arc<Counters>) -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    serve_on(c, 0)
+}
+
+fn serve_on(c: Arc<Counters>, port: u16) -> u16 {
+    let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
@@ -137,9 +141,20 @@ fn hook(wv: &WebView, header: bool) {
 
 fn main() {
     let counters = Arc::new(Counters { full: AtomicUsize::new(0), not_modified: AtomicUsize::new(0) });
-    let port = serve(counters.clone());
+    let port = if std::env::args().nth(1).is_some() { 0 } else { serve(counters.clone()) };
     let url = format!("http://127.0.0.1:{port}/");
-    let base = std::env::temp_dir().join(format!("rb-cachebench-{}", std::process::id()));
+    // With a folder argument the profiles are kept there, so a second run of
+    // the benchmark measures a revisit after restarting the browser.
+    let keep = std::env::args().nth(1).map(std::path::PathBuf::from);
+    let base = keep
+        .clone()
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("rb-cachebench-{}", std::process::id())));
+    let restarted = base.join("plain").exists();
+    let port: u16 = if keep.is_some() { 47613 } else { port };
+    if keep.is_some() {
+        // Same address on both runs, so the cache entries match.
+        serve_on(counters.clone(), port);
+    }
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new().with_title("cachebench").build(&event_loop).unwrap();
@@ -206,7 +221,11 @@ fn main() {
                 let line = format!(
                     "{:<9} {:<8} {:>6} ms   downloaded {:>2}   not-modified {:>2}   from cache without asking {:>2}",
                     setups[s],
-                    if run == 0 { "cold" } else { "revisit" },
+                    match (run, restarted) {
+                        (0, false) => "cold",
+                        (0, true) => "restart",
+                        _ => "revisit",
+                    },
                     ms,
                     full,
                     nm,
@@ -224,7 +243,9 @@ fn main() {
                 step += 1;
                 if step >= steps.len() {
                     view = None;
-                    let _ = std::fs::remove_dir_all(&base);
+                    if keep.is_none() {
+                        let _ = std::fs::remove_dir_all(&base);
+                    }
                     *flow = ControlFlow::Exit;
                     return;
                 }

@@ -14,9 +14,17 @@ jobs:
         shell: pwsh
         run: |
           cargo build --release --example cachebench
-          for ($i = 1; $i -le 3; $i++) {
-            "--- round $i ---"
-            $p = Start-Process target\release\examples\cachebench.exe -PassThru -NoNewWindow -RedirectStandardOutput "out$i.txt"
+          $exe = "target\release\examples\cachebench.exe"
+          function Run($name, $arg) {
+            "--- $name ---"
+            $a = @(); if ($arg) { $a = @($arg) }
+            $p = if ($a.Count) { Start-Process $exe -ArgumentList $a -PassThru -NoNewWindow -RedirectStandardOutput "$name.txt" } else { Start-Process $exe -PassThru -NoNewWindow -RedirectStandardOutput "$name.txt" }
             if (-not $p.WaitForExit(180000)) { $p.Kill(); "timed out" }
-            Get-Content "out$i.txt"
+            Get-Content "$name.txt"
           }
+          Run "same-process-1" $null
+          Run "same-process-2" $null
+          $d = "$env:RUNNER_TEMP\rbbench"
+          Run "first-start" $d
+          Start-Sleep 3
+          Run "after-restart" $d
