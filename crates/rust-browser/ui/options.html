@@ -50,7 +50,7 @@ button.primary{background:var(--acc);border-color:var(--acc);color:#0b0d10;font-
 <body>
 <nav>
   <h1>OPTIONS</h1><div class="by">Rust Browser · By Lygion</div>
-  <a href="#privacy">Privacy</a><a href="#passwords">Passwords</a><a href="#general">General</a><a href="#appearance">Appearance</a>
+  <a href="#privacy">Privacy</a><a href="#passwords">Passwords</a><a href="#general">General</a><a href="#downloads">Downloads</a><a href="#appearance">Appearance</a>
   <a href="#performance">Performance &amp; cache</a><a href="#shield">Ad &amp; tracker blocking</a>
   <a href="#updates">Updates</a><a href="#about">Setup &amp; about</a>
 </nav>
@@ -78,6 +78,12 @@ button.primary{background:var(--acc);border-color:var(--acc);color:#0b0d10;font-
     <div class="row" id="r-custom" hidden><div class="l"><b>Custom search URL</b><small><code>{}</code> is replaced with what you type.</small></div><input type="text" id="customurl" placeholder="https://example.com/search?q={}"></div>
     <div class="row"><div class="l"><b>Show bookmarks bar</b><small>Under the address bar, once you have bookmarks. <kbd>Ctrl+Shift+B</kbd> toggles it.</small></div><label class="sw"><input type="checkbox" data-k="show_bookmarks_bar"><span></span></label></div>
     <div class="row" id="r-restore"><div class="l"><b>Reopen tabs from last time</b><small>Tabs come back unloaded, so they use no memory until you click them.</small></div><label class="sw"><input type="checkbox" data-k="restore_session"><span></span></label></div>
+  </div>
+
+  <h2 id="downloads">Downloads</h2>
+  <div class="card">
+    <div class="row"><div class="l"><b>Ask where to save each file</b><small>Shows Windows' Save As window for every download, so you can pick the folder and name.</small></div><label class="sw"><input type="checkbox" data-k="ask_download_location"><span></span></label></div>
+    <div class="row"><div class="l"><b>Download folder</b><small>Where files go when you're not asked, and where the Save As window starts. Leave empty for your Downloads folder.</small></div><input type="text" data-k="download_dir" placeholder="(your Downloads folder)"></div>
   </div>
 
   <h2 id="appearance">Appearance</h2>

@@ -16,6 +16,7 @@ compile_error!(
 );
 
 mod filters;
+mod downloads;
 mod host;
 mod passwords;
 mod shield;
@@ -63,6 +64,17 @@ const MENU_HTML: &str = include_str!("../ui/menu.html");
 const MENU_W: f64 = 300.0;
 /// The Bookmarks page.
 const BOOKMARKS_URL: &str = "rustbrowser://bookmarks";
+
+/// "12.3 MB"
+fn human_size(b: u64) -> String {
+    let (v, u) = match b {
+        b if b >= 1 << 30 => (b as f64 / (1u64 << 30) as f64, "GB"),
+        b if b >= 1 << 20 => (b as f64 / (1u64 << 20) as f64, "MB"),
+        b if b >= 1 << 10 => (b as f64 / 1024.0, "KB"),
+        b => (b as f64, "B"),
+    };
+    if u == "B" { format!("{b} B") } else { format!("{v:.1} {u}") }
+}
 
 fn is_blank(url: &str) -> bool {
     url.is_empty() || url == "about:blank"
@@ -125,6 +137,8 @@ pub enum Ev {
     BitwardenReady(Result<String, String>),
     /// Make a spare webview for the next tab.
     MakeSpare,
+    /// Something happened to a download.
+    Download(downloads::DlEv),
     /// A page loaded ahead of time wasn't opened: drop it (generation).
     PrerenderExpired(u64),
     /// Show the latest blocked-request count in the toolbar.
@@ -248,6 +262,20 @@ struct App {
     /// you type it in a new tab: (address, generation, finished loading, title).
     prerender: Option<Prerender>,
     prerender_gen: u64,
+    /// Recent downloads, newest first.
+    downloads: Vec<Download>,
+    /// Download settings, shared with every tab's download hook.
+    dl_policy: std::rc::Rc<std::cell::RefCell<(bool, String)>>,
+}
+
+struct Download {
+    key: u64,
+    url: String,
+    path: PathBuf,
+    received: u64,
+    total: u64,
+    /// "progress" | "done" | "failed"
+    state: &'static str,
 }
 
 struct Prerender {
@@ -261,6 +289,7 @@ struct Prerender {
 struct Menu {
     view: WebView,
     x: f64,
+    y: f64,
     w: f64,
     island: Option<browser_core::tabs::IslandId>,
     tab: Option<TabId>,
@@ -530,7 +559,7 @@ impl App {
             "private_mode", "clear_site_data_on_close", "show_bookmarks_bar", "search_url", "restore_session", "theme",
             "accent", "hardware_acceleration", "cache_size_mb", "cache_dir", "unload_idle_minutes",
             "max_loaded_background_tabs", "block_ads", "anti_tracking", "tracking_prevention",
-            "blocking_off_sites", "check_for_updates", "bitwarden",
+            "blocking_off_sites", "check_for_updates", "bitwarden", "ask_download_location", "download_dir",
         ];
         if !ALLOWED.contains(&key) {
             return;
@@ -553,6 +582,7 @@ impl App {
         }
         let was_private = self.private();
         self.settings = new;
+        *self.dl_policy.borrow_mut() = (self.settings.ask_download_location, self.settings.download_dir.clone());
         // Settings that take effect right away.
         self.engine.dark = self.settings.theme != "light";
         {
@@ -703,6 +733,91 @@ impl App {
         })
     }
 
+    // ------------------------------------------------------------ downloads
+
+    fn on_download(&mut self, e: downloads::DlEv) {
+        use downloads::DlEv;
+        match e {
+            DlEv::Ask { key, url, suggested } => {
+                let owner = {
+                    use tao::platform::windows::WindowExtWindows;
+                    self.host.window.hwnd()
+                };
+                let dir = downloads::folder(&self.settings.download_dir);
+                let chosen = downloads::save_dialog(owner, &suggested, dir.as_deref());
+                match chosen {
+                    Some(path) => {
+                        if let Some((url, total)) = downloads::resolve(key, Some(&path)) {
+                            self.add_download(key, url, path, total);
+                        }
+                    }
+                    None => {
+                        downloads::resolve(key, None);
+                        log(&format!("download cancelled: {url}"));
+                    }
+                }
+            }
+            DlEv::Started { key, url, path, total } => self.add_download(key, url, path, total),
+            DlEv::Progress { key, received, total } => {
+                if let Some(d) = self.downloads.iter_mut().find(|d| d.key == key) {
+                    d.received = received;
+                    d.total = total.max(d.total);
+                }
+            }
+            DlEv::Done { key, ok, path } => {
+                if let Some(d) = self.downloads.iter_mut().find(|d| d.key == key) {
+                    d.state = if ok { "done" } else { "failed" };
+                    if ok {
+                        d.received = d.total.max(d.received);
+                    }
+                    if let Some(p) = path.filter(|p| !p.as_os_str().is_empty()) {
+                        d.path = p;
+                    }
+                }
+            }
+        }
+        self.render();
+    }
+
+    fn add_download(&mut self, key: u64, url: String, path: PathBuf, total: u64) {
+        log(&format!("download: {url} -> {}", path.display()));
+        self.downloads.insert(0, Download { key, url, path, received: 0, total, state: "progress" });
+        self.downloads.truncate(30);
+    }
+
+    fn downloads_menu(&mut self, x: f64) {
+        let mut items = Vec::new();
+        for d in self.downloads.iter().take(10) {
+            let name = d.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| d.url.clone());
+            match d.state {
+                "progress" => {
+                    let pct = (d.received * 100).checked_div(d.total).map(|p| format!("{p}%")).unwrap_or_else(|| human_size(d.received));
+                    items.push(json!({ "icon": "\u{2193}", "label": name, "badge": pct, "action": "noop" }));
+                    items.push(json!({ "icon": "\u{00D7}", "label": "Cancel download", "action": "dl_cancel",
+                                       "args": { "key": d.key }, "danger": true }));
+                }
+                "done" => {
+                    items.push(json!({ "icon": "\u{2713}", "label": name, "badge": human_size(d.total.max(d.received)),
+                                       "action": "dl_open", "args": { "key": d.key } }));
+                    items.push(json!({ "icon": "\u{1F4C2}", "label": "Show in folder", "action": "dl_show", "args": { "key": d.key } }));
+                }
+                _ => items.push(json!({ "icon": "!", "label": name, "badge": "FAILED", "action": "noop", "danger": true })),
+            }
+        }
+        if !items.is_empty() {
+            items.push(json!({ "type": "sep" }));
+        }
+        items.push(json!({ "icon": "\u{1F4C1}", "label": "Open downloads folder", "action": "dl_folder" }));
+        if self.downloads.iter().any(|d| d.state != "progress") {
+            items.push(json!({ "icon": "\u{00D7}", "label": "Clear finished downloads from this list", "action": "dl_clear" }));
+        }
+        // Under the downloads button, at the right of the toolbar.
+        let x = (self.size.0 - MENU_W - 8.0).min(x);
+        // This menu hangs under the toolbar rather than the tab strip.
+        let y = self.bar_h() - 2.0;
+        self.open_menu(json!({ "kind": "downloads", "items": items, "y": y }), x);
+    }
+
     // ---------------------------------------------------------- tab islands
 
     /// Open a drop-down menu under the tab strip at `x`.
@@ -716,7 +831,7 @@ impl App {
             .replace("__ACCENT__", &self.safe_accent())
             .replace("__SPEC__", &spec.to_string().replace("</", "<\\/"));
         let (w, h) = self.size;
-        let y = 38.0;
+        let y = spec["y"].as_f64().unwrap_or(38.0);
         let (mx, mw) = (x.min(w - MENU_W).max(0.0), MENU_W.min(w));
         let bounds = rect(mx, y, mw, (h - y - 8.0).clamp(60.0, 420.0));
         let (p1, p2) = (self.proxy.clone(), self.proxy.clone());
@@ -740,7 +855,7 @@ impl App {
                 if let Some(a) = self.active_view() {
                     let _ = a.evaluate_script("window.__rbPop = true");
                 }
-                self.menu = Some(Menu { view: v, x: mx, w: mw, island, tab });
+                self.menu = Some(Menu { view: v, x: mx, y, w: mw, island, tab });
                 self.render();
             }
             Err(e) => log(&format!("menu: {e}")),
@@ -806,13 +921,28 @@ impl App {
             "size" => {
                 if let (Some(mm), Some(h)) = (&self.menu, m["h"].as_f64()) {
                     let (_, wh) = self.size;
-                    let y = 38.0;
+                    let y = mm.y;
                     let rh = (h + 2.0).min(wh - y - 8.0).max(40.0);
                     let _ = mm.view.set_bounds(rect(mm.x, y, mm.w, rh));
                 }
                 return;
             }
             "close" => {}
+            "dl_open" | "dl_show" => {
+                if let Some(d) = m["key"].as_u64().and_then(|k| self.downloads.iter().find(|d| d.key == k)) {
+                    downloads::open(&d.path, a == "dl_show");
+                }
+            }
+            "dl_cancel" => {
+                if let Some(k) = m["key"].as_u64() {
+                    downloads::cancel(k);
+                }
+            }
+            "dl_folder" => {
+                let dir = downloads::folder(&self.settings.download_dir).unwrap_or_else(downloads::default_folder);
+                let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+            }
+            "dl_clear" => self.downloads.retain(|d| d.state == "progress"),
             "rename" => {
                 if let (Some(i), Some(name)) = (isl.and_then(|i| self.tabs.island_mut(i)), m["v"].as_str()) {
                     let name: String = name.trim().chars().take(40).collect();
@@ -1076,6 +1206,9 @@ impl App {
             .with_background_color(bg)
             .with_devtools(true)
             .with_hotkeys_zoom(false)
+            // Never take focus when created: a tab (or the spare made in the
+            // background) must not pull you out of the address bar.
+            .with_focused(false)
             .with_initialization_script(init)
             .with_ipc_handler(move |r| {
                 let src = r.uri().to_string();
@@ -1138,6 +1271,17 @@ impl App {
         host::on_url_changed(&v, move |u, same_doc| {
             let _ = p.send_event(Ev::Page(s.get(), PageEv::Url(u, same_doc)));
         });
+        let (p, pol) = (self.proxy.clone(), self.dl_policy.clone());
+        downloads::hook(
+            &v,
+            move || {
+                let (ask, folder) = pol.borrow().clone();
+                downloads::Policy { ask, folder }
+            },
+            move |e| {
+                let _ = p.send_event(Ev::Download(e));
+            },
+        );
         Some(v)
     }
 
@@ -1742,6 +1886,10 @@ impl App {
         let state = json!({
             "tabs": tabs,
             "islands": self.tabs.islands(),
+            "downloads": self.downloads.iter().take(10).map(|d| json!({
+                "key": d.key, "state": d.state, "received": d.received, "total": d.total,
+                "name": d.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+            })).collect::<Vec<_>>(),
             "menu": self.menu.is_some(),
             "active": self.tabs.active_id(),
             "url": active.map(|t| t.url.as_str()).unwrap_or(""),
@@ -1804,6 +1952,7 @@ impl App {
                     self.tab_menu(id, m["x"].as_f64().unwrap_or(0.0));
                 }
             }
+            "dl_menu" => self.downloads_menu(m["x"].as_f64().unwrap_or(0.0)),
             "island_toggle" => {
                 if let Some(i) = m["island"].as_u64() {
                     self.close_popup();
@@ -2716,6 +2865,11 @@ fn main() -> wry::Result<()> {
         spare_pending: false,
         prerender: None,
         prerender_gen: 0,
+        downloads: Vec::new(),
+        dl_policy: std::rc::Rc::new(std::cell::RefCell::new((
+            settings_for_shield.ask_download_location,
+            settings_for_shield.download_dir.clone(),
+        ))),
         reporter: fleet
             .is_client()
             .then(|| browser_core::fleet::Reporter::start(&fleet, dir.join("outbox.jsonl"))),
@@ -2828,6 +2982,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::Page(0, ev)) => app.on_spare_page(ev),
             Event::UserEvent(Ev::Page(id, ev)) => app.on_page(id, ev),
             Event::UserEvent(Ev::PrerenderExpired(g)) => app.prerender_expired(g),
+            Event::UserEvent(Ev::Download(e)) => app.on_download(e),
             Event::UserEvent(Ev::Tick) => app.on_tick(),
             Event::UserEvent(Ev::CacheUsage(b)) => app.on_cache_usage(b),
             Event::UserEvent(Ev::Blocked(t)) => app.on_blocked(t),

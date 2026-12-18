@@ -3,6 +3,14 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.5 - 2026-12-19
+
+### New
+- **Downloads.** Every download now asks where to save it, in Windows' Save As window, where you can pick the folder and file name. A downloads button appears in the toolbar with a progress ring while files download. Click it to see recent downloads, open a finished file, show it in its folder, cancel one in progress, or open your downloads folder. In Options → Downloads you can turn off the question and pick a default folder instead.
+
+### Fixed
+- **Typing in a new tab is no longer interrupted.** About a second after opening a new tab, the browser prepared its spare page view in the background, and that view took the keyboard focus, so you had to click the address bar again. Page views are now never focused when they're created.
+
 ## 0.9.4 - 2026-12-18
 
 ### Faster
