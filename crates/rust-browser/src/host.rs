@@ -230,3 +230,29 @@ pub fn on_shortcut(wv: &WebView, f: impl Fn(&'static str) + 'static) {
         );
     }
 }
+
+/// Mute or unmute a webview (a page loading ahead of time stays silent).
+pub fn set_muted(wv: &WebView, muted: bool) {
+    unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+        use windows::core::Interface;
+        use wry::WebViewExtWindows;
+        if let Ok(c8) = wv.webview().cast::<ICoreWebView2_8>() {
+            let _ = c8.SetIsMuted(muted);
+        }
+    }
+}
+
+/// The page's current title.
+pub fn title(wv: &WebView) -> String {
+    unsafe {
+        use webview2_com::take_pwstr;
+        use windows::core::PWSTR;
+        use wry::WebViewExtWindows;
+        let mut p = PWSTR::null();
+        if wv.webview().DocumentTitle(&mut p).is_ok() {
+            return take_pwstr(p);
+        }
+    }
+    String::new()
+}

@@ -125,6 +125,8 @@ pub enum Ev {
     BitwardenReady(Result<String, String>),
     /// Make a spare webview for the next tab.
     MakeSpare,
+    /// A page loaded ahead of time wasn't opened: drop it (generation).
+    PrerenderExpired(u64),
     /// Show the latest blocked-request count in the toolbar.
     FlushBlocked,
     /// Add Bitwarden (shortly after startup).
@@ -242,6 +244,17 @@ struct App {
     /// A ready, hidden webview for the next tab, and its tab slot.
     spare: Option<(WebView, std::rc::Rc<std::cell::Cell<TabId>>)>,
     spare_pending: bool,
+    /// A frequent site the spare webview is loading ahead of time, while
+    /// you type it in a new tab: (address, generation, finished loading, title).
+    prerender: Option<Prerender>,
+    prerender_gen: u64,
+}
+
+struct Prerender {
+    url: String,
+    generation: u64,
+    loaded: bool,
+    title: String,
 }
 
 /// An open drop-down menu and what it is about.
@@ -998,6 +1011,10 @@ impl App {
         // Chrome's spare renderer): the tab then skips the engine start-up.
         let v = match self.spare.take() {
             Some((v, slot)) => {
+                if self.prerender.take().is_some() {
+                    host::set_muted(&v, false);
+                }
+                self.shield.borrow_mut().forget(0);
                 slot.set(id);
                 let _ = v.set_bounds(bounds);
                 let _ = v.set_background_color(bg);
@@ -1081,6 +1098,10 @@ impl App {
         b = b.with_navigation_handler(move |url| {
             let id = s5.get();
             if id == 0 {
+                // The spare loading a page ahead of time: block ads there too.
+                let mut sh = nav_shield.borrow_mut();
+                sh.page_urls.insert(0, url.clone());
+                sh.blocked.insert(0, 0);
                 return true;
             }
             match nav_shield.borrow_mut().on_navigation(id, &url) {
@@ -1120,6 +1141,147 @@ impl App {
         Some(v)
     }
 
+    /// A tiny page for the spare webview that opens connections to your
+    /// most visited sites, so their first page load skips the handshake.
+    fn preconnect_page(&self) -> String {
+        let mut h = String::from("<!doctype html><meta charset=utf-8><title></title>");
+        if !self.private() {
+            for (_, url) in self.history.top_sites(8) {
+                let origin = url.trim_end_matches('/');
+                if origin.starts_with("http") && !origin.contains(['"', '<', '>']) {
+                    h.push_str(&format!("<link rel=preconnect href=\"{origin}\">"));
+                }
+            }
+        }
+        h
+    }
+
+    /// Open a connection to a site you're typing, so it's ready on Enter.
+    fn preconnect(&self, host: &str) {
+        let Some(h) = browser_core::prewarm::clean_host(host) else { return };
+        if self.prerender.is_some() {
+            return;
+        }
+        if let Some((v, _)) = &self.spare {
+            let _ = v.evaluate_script(&format!(
+                "(function(){{var l=document.createElement('link');l.rel='preconnect';l.href='https://{h}';(document.head||document.documentElement).appendChild(l);}})()"
+            ));
+        }
+    }
+
+    /// Typing a site you visit often in a new tab: load it in the spare
+    /// webview now, so it shows instantly when you press Enter.
+    fn maybe_prerender(&mut self, host: &str) {
+        let in_new_tab = self.tabs.active().is_some_and(|t| t.url == NEWTAB_URL);
+        let Some(h) = browser_core::prewarm::clean_host(host) else { return };
+        let h = h.strip_prefix("www.").unwrap_or(&h).to_string();
+        if !in_new_tab || self.private() || self.spare.is_none() {
+            return;
+        }
+        let Some((_, url)) = self.history.top_sites(12).into_iter().find(|(_, u)| {
+            browser_core::prewarm::clean_host(u).is_some_and(|x| x.strip_prefix("www.").unwrap_or(&x) == h)
+        }) else {
+            return;
+        };
+        if self.prerender.as_ref().is_some_and(|p| p.url == url) {
+            return;
+        }
+        self.prerender_gen += 1;
+        let generation = self.prerender_gen;
+        if let Some((v, _)) = &self.spare {
+            host::set_muted(v, true);
+            let _ = v.load_url(&url);
+        }
+        log(&format!("loading {url} ahead of time"));
+        self.prerender = Some(Prerender { url, generation, loaded: false, title: String::new() });
+        let p = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(10));
+            let _ = p.send_event(Ev::PrerenderExpired(generation));
+        });
+    }
+
+    /// Not opened in time: free the page and go back to an empty spare.
+    fn prerender_expired(&mut self, generation: u64) {
+        if self.prerender.as_ref().is_some_and(|p| p.generation == generation) {
+            self.prerender = None;
+            self.shield.borrow_mut().forget(0);
+            let page = self.preconnect_page();
+            if let Some((v, _)) = &self.spare {
+                let _ = v.load_html(&page);
+                host::set_muted(v, false);
+            }
+            log("page loaded ahead of time was not opened; dropped");
+        }
+    }
+
+    fn on_spare_page(&mut self, ev: PageEv) {
+        let Some(p) = self.prerender.as_mut() else { return };
+        match ev {
+            PageEv::Load { started: false, url } if url.starts_with("http") => {
+                p.loaded = true;
+            }
+            PageEv::Title(t) => p.title = t,
+            _ => {}
+        }
+    }
+
+    /// Pressing Enter on the site being loaded ahead: show that page in the
+    /// tab instead of starting the load again.
+    fn use_prerender(&mut self, id: TabId, url: &str) -> bool {
+        let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
+        let ok = self.prerender.as_ref().is_some_and(|p| same(&p.url, url))
+            && self.tabs.get(id).is_some_and(|t| t.url == NEWTAB_URL)
+            && self.spare.is_some();
+        if !ok {
+            return false;
+        }
+        let p = self.prerender.take().unwrap();
+        let (v, slot) = self.spare.take().unwrap();
+        slot.set(id);
+        host::set_muted(&v, false);
+        {
+            let mut sh = self.shield.borrow_mut();
+            if let Some(u) = sh.page_urls.remove(&0) {
+                sh.page_urls.insert(id, u);
+            }
+            let n = sh.blocked.remove(&0).unwrap_or(0);
+            sh.blocked.insert(id, n);
+        }
+        let shown = v.url().ok().filter(|u| u.starts_with("http")).unwrap_or(p.url.clone());
+        let title = if p.title.is_empty() { host::title(&v) } else { p.title };
+        let _ = v.set_bounds(self.content_rect());
+        let _ = v.set_visible(!self.palette_open);
+        host::set_foreground(&v, true);
+        let _ = v.focus();
+        if let Some(old) = self.views.insert(id, v) {
+            let _ = old.set_visible(false);
+        }
+        if let Some(t) = self.tabs.get_mut(id) {
+            t.url = shown.clone();
+            t.title = title.clone();
+            t.unloaded = false;
+            t.loading = !p.loaded;
+        }
+        if p.loaded {
+            self.history.visit(&shown, now_ms());
+            self.history.set_title(&shown, &title);
+            self.history_rev += 1;
+            if let Some(r) = &self.reporter {
+                r.report(&shown, &title, now_ms());
+            }
+            self.apply_cosmetics(id, &shown);
+            if let Some(v) = self.views.get(&id) {
+                let _ = v.evaluate_script(shield::COLLECT_JS);
+            }
+        }
+        log(&format!("tab {id}: opened {shown} loaded ahead of time"));
+        self.dirty = true;
+        self.render();
+        self.schedule_spare();
+        true
+    }
+
     /// Make a new spare webview a moment after the last one was used, when
     /// the browser is idle.
     fn schedule_spare(&mut self) {
@@ -1143,6 +1305,7 @@ impl App {
         let bounds = self.content_rect();
         if let Some(v) = self.build_tab_view(slot.clone(), bounds, (255, 255, 255, 255)) {
             log("spare webview ready");
+            let _ = v.load_html(&self.preconnect_page());
             self.spare = Some((v, slot));
         }
     }
@@ -1261,6 +1424,9 @@ impl App {
 
     fn navigate(&mut self, id: TabId, input: &str) {
         let url = resolve_input(input, &self.settings.search_url);
+        if self.use_prerender(id, &url) {
+            return;
+        }
         let html = self.internal_html(&url);
         if let Some(t) = self.tabs.get_mut(id) {
             t.url = url.clone();
@@ -1730,7 +1896,12 @@ impl App {
                 self.open_from(here, m["url"].as_str().unwrap_or(""), m["tab"].as_bool().unwrap_or(false));
             }
             // The address bar predicts a site: look its address up now.
-            "prewarm" => self.prewarm.warm(m["host"].as_str().unwrap_or("")),
+            "prewarm" => {
+                let host = m["host"].as_str().unwrap_or("").to_string();
+                self.prewarm.warm(&host);
+                self.preconnect(&host);
+                self.maybe_prerender(&host);
+            }
             "feedback" => self.feedback(
                 m["kind"].as_str().unwrap_or("bug"),
                 m["title"].as_str().unwrap_or(""),
@@ -2543,6 +2714,8 @@ fn main() -> wry::Result<()> {
         blocked_flush_pending: false,
         spare: None,
         spare_pending: false,
+        prerender: None,
+        prerender_gen: 0,
         reporter: fleet
             .is_client()
             .then(|| browser_core::fleet::Reporter::start(&fleet, dir.join("outbox.jsonl"))),
@@ -2651,7 +2824,10 @@ fn main() -> wry::Result<()> {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::UserEvent(Ev::Chrome(m)) => app.on_chrome(&m),
+            // Events from the spare webview (no tab yet): a page loading ahead.
+            Event::UserEvent(Ev::Page(0, ev)) => app.on_spare_page(ev),
             Event::UserEvent(Ev::Page(id, ev)) => app.on_page(id, ev),
+            Event::UserEvent(Ev::PrerenderExpired(g)) => app.prerender_expired(g),
             Event::UserEvent(Ev::Tick) => app.on_tick(),
             Event::UserEvent(Ev::CacheUsage(b)) => app.on_cache_usage(b),
             Event::UserEvent(Ev::Blocked(t)) => app.on_blocked(t),

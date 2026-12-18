@@ -3,6 +3,12 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.4 - 2026-12-18
+
+### Faster
+- **Your favourite sites open instantly from a new tab.** When you type a site you visit often into a new tab's address bar, Rust Browser starts loading it in the background (silently, with ad blocking) while you finish typing. Press Enter and the ready page appears straight away. If you don't open it, it's dropped after 10 seconds. This only happens for your own frequently visited sites, and never in privacy mode.
+- **Connections are opened ahead of time.** Rust Browser now opens the secure connection to your most visited sites, and to the site you're typing, before you go there, so the first page load skips that handshake.
+
 ## 0.9.3 - 2026-12-18
 
 ### Faster
