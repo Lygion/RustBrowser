@@ -1,0 +1,59 @@
+name: Memory benchmark
+# Run by hand: starts released versions and the current code with the same
+# tabs, and reports the memory used by the browser and its engine processes.
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: Released versions to compare (space separated)
+        default: "0.9.2 0.9.5"
+jobs:
+  memory:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build current code
+        run: cargo build --release
+      - name: Measure
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $urls = @('https://en.wikipedia.org/wiki/Rust_(programming_language)', 'https://github.com/rust-lang/rust', 'https://www.bbc.com/news')
+          $builds = [ordered]@{}
+          foreach ($v in "${{ inputs.versions }}".Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) {
+            $d = "$env:RUNNER_TEMP\v$v"; New-Item -ItemType Directory -Force $d | Out-Null
+            gh release download "v$v" -p RustBrowser.exe -D $d --clobber
+            $builds["v$v"] = "$d\RustBrowser.exe"
+          }
+          $builds["current"] = "target\release\RustBrowser.exe"
+          function Sample($label) {
+            $procs = Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'RustBrowser.exe', 'msedgewebview2.exe' }
+            $ws = 0; $priv = 0; $rows = @()
+            foreach ($c in $procs) {
+              $p = Get-Process -Id $c.ProcessId -ErrorAction SilentlyContinue
+              if (-not $p) { continue }
+              $ws += $p.WorkingSet64; $priv += $p.PrivateMemorySize64
+              $type = if ($c.CommandLine -match '--type=([\w-]+)') { $Matches[1] } else { if ($c.Name -eq 'RustBrowser.exe') { 'app' } else { 'browser' } }
+              if ($c.CommandLine -match '--extension-process') { $type += '(ext)' }
+              $rows += "{0,-22} ws {1,6:N0} MB  private {2,6:N0} MB" -f $type, ($p.WorkingSet64/1MB), ($p.PrivateMemorySize64/1MB)
+            }
+            "[$label] processes: $($rows.Count)  total working set: $([math]::Round($ws/1MB)) MB  total private: $([math]::Round($priv/1MB)) MB"
+            $rows | Sort-Object | ForEach-Object { "    $_" }
+          }
+          foreach ($name in $builds.Keys) {
+            Remove-Item -Recurse -Force "$env:APPDATA\RustBrowser" -ErrorAction SilentlyContinue
+            # Same starting point: no Bitwarden download differences.
+            New-Item -ItemType Directory -Force "$env:APPDATA\RustBrowser" | Out-Null
+            '{"bitwarden": false, "check_for_updates": false}' | Out-File -Encoding ascii "$env:APPDATA\RustBrowser\settings.json"
+            "===== $name ====="
+            $p = Start-Process $builds[$name] -ArgumentList $urls -PassThru
+            Start-Sleep 30
+            Sample "$name after 30 s"
+            Start-Sleep 60
+            Sample "$name after 90 s"
+            Get-Process RustBrowser, msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep 5
+          }

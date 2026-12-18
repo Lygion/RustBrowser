@@ -100,13 +100,20 @@ pub fn is_default() -> bool {
 }
 
 /// Open Default apps on Rust Browser's page, where the user confirms.
+/// (Through the shell, like Chrome does: explorer.exe doesn't understand
+/// the address and opens Documents instead.)
 pub fn open_settings() {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("explorer.exe")
-        .arg("ms-settings:defaultapps?registeredAppUser=Rust%20Browser")
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let url = HSTRING::from("ms-settings:defaultapps?registeredAppUser=Rust%20Browser");
+    let r = unsafe { ShellExecuteW(None, &HSTRING::from("open"), &url, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    if (r.0 as isize) <= 32 {
+        // Older Windows: the general Default apps page.
+        let url = HSTRING::from("ms-settings:defaultapps");
+        unsafe {
+            ShellExecuteW(None, &HSTRING::from("open"), &url, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        }
+    }
 }
 
 /// At startup: keep an existing registration pointing at this program, and
