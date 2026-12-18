@@ -9,6 +9,7 @@ pub mod crx;
 pub mod feedback;
 pub mod fleet;
 pub mod history;
+pub mod instance;
 pub mod memory;
 pub mod omnibox;
 pub mod placement;

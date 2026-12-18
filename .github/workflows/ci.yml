@@ -40,11 +40,16 @@ jobs:
           }
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B798F12C-D30D-45E4-8F1E-A710F0FFB563}_is1'
           (Get-ItemProperty $key).DisplayVersion
+          $client = 'HKCU:\Software\Clients\StartMenuInternet\RustBrowser'
+          if (-not (Test-Path $client)) { throw "default browser registration missing" }
+          if ((Get-ItemProperty 'HKCU:\Software\RegisteredApplications').'Rust Browser' -ne 'Software\Clients\StartMenuInternet\RustBrowser\Capabilities') { throw "not in RegisteredApplications" }
           Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
           # The uninstaller hands off to a temp copy of itself; give it time.
           for ($i = 0; $i -lt 30 -and (Test-Path "$dir\RustBrowser.exe"); $i++) { Start-Sleep 1 }
           if (Test-Path "$dir\RustBrowser.exe") { throw "exe still there after uninstall" }
           if (Test-Path $key) { throw "uninstall entry still there" }
+          if (Test-Path $client) { throw "default browser registration left after uninstall" }
+          if (Test-Path 'HKCU:\Software\Classes\RustBrowserURL') { throw "URL handler left after uninstall" }
           "installer OK"
       - name: Installer smoke test (server and client setups)
         shell: pwsh

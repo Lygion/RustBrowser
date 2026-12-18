@@ -15,6 +15,7 @@ compile_error!(
     "Rust Browser is Windows-only. Build it for a Windows target (x86_64-pc-windows-msvc or x86_64-pc-windows-gnu)."
 );
 
+mod default_browser;
 mod filters;
 mod downloads;
 mod host;
@@ -151,6 +152,9 @@ pub enum Ev {
     Menu(String, String),
     /// The Bitwarden pop-up opened a link: show it in a tab.
     PopupLink(String),
+    /// Rust Browser was started again (a link from another app, the taskbar
+    /// icon): open these in tabs and bring the window forward.
+    OpenUrls(Vec<String>),
 }
 
 #[derive(Debug)]
@@ -533,6 +537,7 @@ impl App {
             "version": updater::CURRENT,
             "restart": self.settings.restart_changes(&self.running_settings),
             "bitwarden": self.bitwarden_state(),
+            "isDefault": default_browser::is_default(),
             "cache": self.cache_used.map(|b| json!({
                 "usedMb": (b as f64 / 1_048_576.0).round(),
                 "dir": self.engine.cache_dir.display().to_string(),
@@ -1537,6 +1542,28 @@ impl App {
         self.render();
     }
 
+    /// Addresses handed over by a second start of the browser.
+    fn open_urls(&mut self, urls: Vec<String>) {
+        log(&format!("open_urls {}", urls.len()));
+        let mut last = None;
+        for u in &urls {
+            let url = resolve_input(u, &self.settings.search_url);
+            if !url.is_empty() {
+                last = Some(self.tabs.open(&url, false, now_ms()));
+            }
+        }
+        if let Some(id) = last {
+            self.activate(id);
+        }
+        let w = &self.host.window;
+        w.set_visible(true);
+        if w.is_minimized() {
+            w.set_minimized(false);
+        }
+        w.set_focus();
+        self.render();
+    }
+
     fn new_tab(&mut self, url: &str, after_active: bool) -> TabId {
         let id = self.tabs.open(url, after_active, now_ms());
         self.activate(id);
@@ -1847,6 +1874,10 @@ impl App {
             "clear_history" => {
                 self.history.clear();
                 let _ = self.history.save(&self.paths.history);
+            }
+            "make_default" => {
+                default_browser::register(&self.exe);
+                default_browser::open_settings();
             }
             "open_settings" => {
                 if !self.paths.settings.exists() {
@@ -2217,7 +2248,7 @@ impl App {
                                 c.as_str(),
                                 "restart" | "clear_history" | "clear_cache" | "update_filters"
                                     | "check_updates" | "changelog" | "open_settings" | "dashboard"
-                                    | "bitwarden_reinstall"
+                                    | "bitwarden_reinstall" | "make_default"
                             ) {
                                 self.run(&c);
                                 self.refresh_options();
@@ -2685,6 +2716,27 @@ fn main() -> wry::Result<()> {
     }
     updater::cleanup(&exe_path);
     let dir = browser_core::data_dir();
+    let restarted = std::env::args().any(|a| a == "--restarted");
+    // Addresses to open: links from other apps (when Rust Browser is the
+    // default browser), .html files, or typed on the command line.
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with("--"))
+        .map(|a| browser_core::instance::arg_to_input(&a))
+        .filter(|a| !a.is_empty())
+        .collect();
+    // Already running: hand them to that window and quit. (Not on a restart,
+    // where the old window is the one closing.)
+    if !restarted {
+        // Let the running browser bring its window to the front.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
+        }
+        if browser_core::instance::forward(&dir, &args) {
+            log("handed over to the running browser");
+            return Ok(());
+        }
+    }
     let paths = Paths {
         settings: dir.join("settings.json"),
         session: dir.join("session.json"),
@@ -2695,7 +2747,6 @@ fn main() -> wry::Result<()> {
     let settings = Settings::load(&paths.settings);
     let bookmarks = browser_core::bookmarks::Bookmarks::load(&paths.bookmarks);
     let bm_bar = settings.show_bookmarks_bar && !bookmarks.is_empty();
-    let restarted = std::env::args().any(|a| a == "--restarted");
     // Privacy mode (standalone only): history and tabs live in memory and
     // are forgotten on close. A restart (settings change, update) carries
     // them over through a one-time hand-off file.
@@ -2735,6 +2786,14 @@ fn main() -> wry::Result<()> {
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     log("event loop ready");
+    {
+        let p = proxy.clone();
+        if let Err(e) = browser_core::instance::listen(&dir, move |urls| {
+            let _ = p.send_event(Ev::OpenUrls(urls));
+        }) {
+            log(&format!("single instance: {e}"));
+        }
+    }
     use tao::platform::windows::WindowBuilderExtWindows;
     // Reopen where the window was last time, if that spot is still on a
     // connected monitor; else the default size, centred by Windows.
@@ -2923,11 +2982,13 @@ fn main() -> wry::Result<()> {
         app.update_filters();
     }
 
-    // Tabs: URLs from the command line, else last session, else a new tab.
-    let args: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|a| !a.starts_with("--"))
-        .collect();
+    // Keep the default-browser registration pointing at this program.
+    {
+        let exe = app.exe.clone();
+        std::thread::spawn(move || default_browser::refresh(&exe));
+    }
+
+    // Tabs: last session (if kept), plus any URLs from the command line.
     let mut first = None;
     let saved: Option<Session> = match handoff {
         Some(h) => Some(h.session),
@@ -2939,9 +3000,7 @@ fn main() -> wry::Result<()> {
                 .unwrap_or_default(),
         ),
     };
-    if args.is_empty()
-        && let Some(saved) = saved
-    {
+    if let Some(saved) = saved {
         let n = saved.tabs.len();
         app.tabs.restore_with_islands(saved.tabs, saved.islands, now_ms());
         first = app.tabs.nth(saved.active.min(n.saturating_sub(1)));
@@ -3011,6 +3070,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::BitwardenStart) => app.start_bitwarden(false),
             Event::UserEvent(Ev::FlushBlocked) => app.flush_blocked(),
             Event::UserEvent(Ev::MakeSpare) => app.make_spare(),
+            Event::UserEvent(Ev::OpenUrls(urls)) => app.open_urls(urls),
             Event::UserEvent(Ev::FiltersUpdated(bytes)) => {
                 app.shield.borrow_mut().filters.replace(&bytes);
                 app.render();
@@ -3040,6 +3100,11 @@ fn main() -> wry::Result<()> {
                 event: WindowEvent::Moved(_),
                 ..
             } => app.note_placement(),
+            // Back from Windows' Default apps page: show whether it took.
+            Event::WindowEvent {
+                event: WindowEvent::Focused(true),
+                ..
+            } => app.refresh_options(),
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -3060,6 +3125,9 @@ fn main() -> wry::Result<()> {
             app.host.window.set_visible(false);
             if restart {
                 relaunch(&app.exe);
+            } else {
+                // Later starts open a new window instead of handing over.
+                let _ = std::fs::remove_file(browser_core::data_dir().join("instance.json"));
             }
             *control_flow = ControlFlow::Exit;
         }

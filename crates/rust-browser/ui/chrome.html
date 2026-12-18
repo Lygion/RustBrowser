@@ -527,7 +527,7 @@ const COMMANDS = [
   ["Toggle light / dark theme", "toggle_theme", ""], ["Toggle fullscreen", "fullscreen", "F11"],
   ["Developer tools", "devtools", "F12"], ["Clear browsing history", "clear_history", ""],
   ["Clear site cache (restarts)", "clear_cache", ""], ["Restart Rust Browser", "restart", ""],
-  ["Options (all settings)", "options", "Ctrl+,"], ["History", "history", "Ctrl+H"], ["Bookmark this page / remove bookmark", "bookmark", "Ctrl+D"], ["Bookmarks", "bookmarks", "Ctrl+Shift+O"], ["Show / hide bookmarks bar", "bookmarks_bar", "Ctrl+Shift+B"], ["Report a bug or suggest something (feedback)", "feedback", ""], ["Bitwarden password manager (passwords, vault)", "bitwarden", ""], ["Open settings file", "open_settings", ""],
+  ["Options (all settings)", "options", "Ctrl+,"], ["History", "history", "Ctrl+H"], ["Bookmark this page / remove bookmark", "bookmark", "Ctrl+D"], ["Bookmarks", "bookmarks", "Ctrl+Shift+O"], ["Show / hide bookmarks bar", "bookmarks_bar", "Ctrl+Shift+B"], ["Report a bug or suggest something (feedback)", "feedback", ""], ["Bitwarden password manager (passwords, vault)", "bitwarden", ""], ["Open settings file", "open_settings", ""], ["Make Rust Browser the default browser", "make_default", ""],
 ];
 let items = [], sel = 0, hist = [], cacheInfo = null;
 function sizeMb(p) { const [n, u] = p.split(" "); return +n * (u === "GB" ? 1024 : 1); }

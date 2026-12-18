@@ -7,6 +7,8 @@ version without one, and Rust Browser shows it before and after updating.
 
 ### New
 - **Downloads.** Every download now asks where to save it, in Windows' Save As window, where you can pick the folder and file name. A downloads button appears in the toolbar with a progress ring while files download. Click it to see recent downloads, open a finished file, show it in its folder, cancel one in progress, or open your downloads folder. In Options → Downloads you can turn off the question and pick a default folder instead.
+- **Set Rust Browser as your default browser.** Options → General → Default browser has a Make default button. Windows only lets you change the default yourself, so it opens Windows' Default apps page on Rust Browser, where you click Set default. Once it's set, links from other apps (mail, chat, documents) and .html files open in Rust Browser.
+- **Links open in your existing window.** Starting Rust Browser while it's already open, or clicking a link in another app, now opens a new tab in the window you have and brings it forward, instead of starting a second browser. Your tabs from last time are kept too.
 
 ### Fixed
 - **Typing in a new tab is no longer interrupted.** About a second after opening a new tab, the browser prepared its spare page view in the background, and that view took the keyboard focus, so you had to click the address bar again. Page views are now never focused when they're created.

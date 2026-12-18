@@ -77,6 +77,15 @@ Name: "{autoprograms}\Rust Browser Server Dashboard"; Filename: "{app}\RustBrows
 Name: "{userstartup}\Rust Browser Server"; Filename: "{app}\RustBrowser.exe"; Parameters: "--server"; Check: IsServer
 Name: "{autodesktop}\Rust Browser"; Filename: "{app}\RustBrowser.exe"; Comment: "Rust Browser by Lygion"; Tasks: desktopicon
 
+[Registry]
+; Default browser support. The browser writes the full registration itself
+; at start (so Windows lists it in Settings > Apps > Default apps); these
+; entries make the uninstaller remove it again.
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\RustBrowser"; ValueType: string; ValueName: ""; ValueData: "Rust Browser"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\RustBrowserURL"; ValueType: string; ValueName: ""; ValueData: "Rust Browser URL"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\RustBrowserHTML"; ValueType: string; ValueName: ""; ValueData: "Rust Browser Document"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Rust Browser"; ValueData: "Software\Clients\StartMenuInternet\RustBrowser\Capabilities"; Flags: uninsdeletevalue
+
 [Run]
 Filename: "{app}\RustBrowser.exe"; Parameters: "--server"; Flags: nowait; Check: IsServer
 Filename: "{app}\RustBrowser.exe"; Description: "{cm:LaunchProgram,Rust Browser}"; Flags: nowait postinstall skipifsilent; Check: not IsServer
