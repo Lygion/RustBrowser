@@ -142,7 +142,6 @@ fn hook(wv: &WebView, header: bool) {
 fn main() {
     let counters = Arc::new(Counters { full: AtomicUsize::new(0), not_modified: AtomicUsize::new(0) });
     let port = if std::env::args().nth(1).is_some() { 0 } else { serve(counters.clone()) };
-    let url = format!("http://127.0.0.1:{port}/");
     // With a folder argument the profiles are kept there, so a second run of
     // the benchmark measures a revisit after restarting the browser.
     let keep = std::env::args().nth(1).map(std::path::PathBuf::from);
@@ -155,6 +154,7 @@ fn main() {
         // Same address on both runs, so the cache entries match.
         serve_on(counters.clone(), port);
     }
+    let url = format!("http://127.0.0.1:{port}/");
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new().with_title("cachebench").build(&event_loop).unwrap();
