@@ -8,6 +8,9 @@ version without one, and Rust Browser shows it before and after updating.
 ### New
 - **The window reopens where you left it.** Rust Browser remembers the window's position, size, monitor and whether it was maximized, and opens the same way next time. If that monitor isn't connected any more, it opens on your main screen at the same size (shrunk to fit if needed). This is remembered in privacy mode too, since it says nothing about your browsing.
 
+### Faster
+- **Ad-heavy pages load more smoothly.** The toolbar's blocked-ads counter used to update for every single blocked request, which competed with the page for the browser's attention while it loaded. It now updates at most four times a second.
+
 ## 0.9.1 - 2026-12-18
 
 ### Changed
