@@ -6,7 +6,7 @@ on:
     inputs:
       versions:
         description: Released versions to compare (space separated)
-        default: "0.9.2 0.9.5"
+        default: "0.9.1 0.9.5"
 jobs:
   memory:
     runs-on: windows-latest
@@ -26,7 +26,7 @@ jobs:
           foreach ($v in "${{ inputs.versions }}".Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) {
             $d = "$env:RUNNER_TEMP\v$v"; New-Item -ItemType Directory -Force $d | Out-Null
             gh release download "v$v" -p RustBrowser.exe -D $d --clobber
-            $builds["v$v"] = "$d\RustBrowser.exe"
+            if (Test-Path "$d\RustBrowser.exe") { $builds["v$v"] = "$d\RustBrowser.exe" } else { "no release v$v" }
           }
           $builds["current"] = "target\release\RustBrowser.exe"
           function Sample($label) {
