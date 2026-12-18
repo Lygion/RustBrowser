@@ -11,6 +11,7 @@ pub mod fleet;
 pub mod history;
 pub mod memory;
 pub mod omnibox;
+pub mod placement;
 pub mod popular;
 pub mod prewarm;
 pub mod privacy;

@@ -166,6 +166,7 @@ struct Paths {
     session: PathBuf,
     history: PathBuf,
     bookmarks: PathBuf,
+    window: PathBuf,
 }
 
 struct App {
@@ -230,6 +231,9 @@ struct App {
     bg_last: Option<(Option<TabId>, TabId)>,
     /// Tabs whose first page is still loading (retried once if it comes up blank).
     first_load: std::collections::HashSet<TabId>,
+    /// The window's normal (not maximized) spot and size, saved on close.
+    placement: Option<browser_core::placement::Placement>,
+    placement_dirty: bool,
 }
 
 /// An open drop-down menu and what it is about.
@@ -911,6 +915,42 @@ impl App {
         }
         self.dirty = true;
         self.render();
+    }
+
+    /// Remember the window's spot after a move or resize (only while it is
+    /// a normal window: not maximized, minimized or full screen).
+    fn note_placement(&mut self) {
+        let w = &self.host.window;
+        if w.is_minimized() || self.fullscreen {
+            return;
+        }
+        let max = w.is_maximized();
+        let mut p = self.placement.unwrap_or(browser_core::placement::Placement {
+            x: 0, y: 0, w: 1280, h: 820, maximized: false,
+        });
+        if !max {
+            let (Ok(pos), size) = (w.outer_position(), w.inner_size()) else { return };
+            if size.width < 200 || size.height < 150 {
+                return;
+            }
+            p.x = pos.x;
+            p.y = pos.y;
+            p.w = size.width;
+            p.h = size.height;
+        }
+        p.maximized = max;
+        if self.placement != Some(p) {
+            self.placement = Some(p);
+            self.placement_dirty = true;
+        }
+    }
+
+    fn save_placement(&mut self) {
+        if let Some(p) = self.placement
+            && std::mem::take(&mut self.placement_dirty)
+        {
+            let _ = p.save(&self.paths.window);
+        }
     }
 
     /// Delete the saved session and history files (privacy mode).
@@ -2063,6 +2103,7 @@ impl App {
     }
 
     fn on_tick(&mut self) {
+        self.save_placement();
         if self.last_filter_check.elapsed() > Duration::from_secs(6 * 3600)
             && filters::needs_update()
         {
@@ -2245,6 +2286,7 @@ fn main() -> wry::Result<()> {
         session: dir.join("session.json"),
         history: dir.join("history.json"),
         bookmarks: dir.join("bookmarks.json"),
+        window: dir.join("window.json"),
     };
     let settings = Settings::load(&paths.settings);
     let bookmarks = browser_core::bookmarks::Bookmarks::load(&paths.bookmarks);
@@ -2290,13 +2332,36 @@ fn main() -> wry::Result<()> {
     let proxy = event_loop.create_proxy();
     log("event loop ready");
     use tao::platform::windows::WindowBuilderExtWindows;
-    let window = WindowBuilder::new()
+    // Reopen where the window was last time, if that spot is still on a
+    // connected monitor; else the default size, centred by Windows.
+    let monitors: Vec<browser_core::placement::Area> = event_loop
+        .available_monitors()
+        .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+        .collect();
+    let placement = browser_core::placement::Placement::load(&paths.window).map(|p| {
+        if p.visible_on(&monitors) {
+            p
+        } else {
+            // Its monitor is gone: same size on the main screen.
+            let main = monitors.first().copied().unwrap_or((0, 0, 1920, 1080));
+            browser_core::placement::Placement { x: main.0 + 60, y: main.1 + 60, ..p }.clamped_to(main)
+        }
+    });
+    let mut wb = WindowBuilder::new();
+    if let Some(p) = placement {
+        wb = wb
+            .with_inner_size(tao::dpi::PhysicalSize::new(p.w, p.h))
+            .with_position(tao::dpi::PhysicalPosition::new(p.x, p.y))
+            .with_maximized(p.maximized);
+    } else {
+        wb = wb.with_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0));
+    }
+    let window = wb
         .with_title("Rust Browser")
         // Tabs share the title bar with the window buttons, so the UI draws
         // it. The shadow keeps Windows' resize borders and snap behaviour.
         .with_decorations(false)
         .with_undecorated_shadow(true)
-        .with_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(480.0, 300.0))
         // Shown at once, painted in the theme colour, so the window appears
         // instantly while the engine starts in it.
@@ -2389,6 +2454,8 @@ fn main() -> wry::Result<()> {
         bg_click: None,
         bg_last: None,
         first_load: Default::default(),
+        placement,
+        placement_dirty: false,
         reporter: fleet
             .is_client()
             .then(|| browser_core::fleet::Reporter::start(&fleet, dir.join("outbox.jsonl"))),
@@ -2541,6 +2608,7 @@ fn main() -> wry::Result<()> {
                     app.size = (l.width, l.height);
                     app.layout();
                 }
+                app.note_placement();
                 // Swap the maximize / restore button.
                 let max = app.host.window.is_maximized();
                 if max != app.was_maximized {
@@ -2549,6 +2617,10 @@ fn main() -> wry::Result<()> {
                 }
             }
             Event::WindowEvent {
+                event: WindowEvent::Moved(_),
+                ..
+            } => app.note_placement(),
+            Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => app.exit = Some(false),
@@ -2556,6 +2628,8 @@ fn main() -> wry::Result<()> {
         }
         if let Some(restart) = app.exit.take() {
             app.save();
+            app.note_placement();
+            app.save_placement();
             if restart && app.private() {
                 PrivateHandoff::give(&browser_core::data_dir(), &app);
             }

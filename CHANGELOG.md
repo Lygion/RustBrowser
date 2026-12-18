@@ -3,6 +3,11 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.2 - 2026-12-18
+
+### New
+- **The window reopens where you left it.** Rust Browser remembers the window's position, size, monitor and whether it was maximized, and opens the same way next time. If that monitor isn't connected any more, it opens on your main screen at the same size (shrunk to fit if needed). This is remembered in privacy mode too, since it says nothing about your browsing.
+
 ## 0.9.1 - 2026-12-18
 
 ### Changed
