@@ -3,6 +3,11 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.3 - 2026-12-18
+
+### Faster
+- **New tabs open faster.** Like Chrome and Edge, Rust Browser now keeps one spare, empty page view ready in the background. The next tab you open, or the next sleeping tab you click, uses it straight away instead of waiting for the engine to set up a new one. A new spare is prepared a moment later, when the browser is idle.
+
 ## 0.9.2 - 2026-12-18
 
 ### New

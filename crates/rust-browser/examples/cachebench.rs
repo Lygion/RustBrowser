@@ -198,7 +198,9 @@ fn main() {
                     1024u64 * 1024 * 1024
                 ));
             }
+            let t0 = Instant::now();
             let wv = b.build(&window).unwrap();
+            println!("{:<9} creating a webview took {} ms", setups[s], t0.elapsed().as_millis());
             if s >= 2 {
                 hook(&wv, s == 3);
             }

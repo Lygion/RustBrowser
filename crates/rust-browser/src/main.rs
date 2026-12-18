@@ -123,6 +123,8 @@ pub enum Ev {
     BitwardenDownloaded(Result<(), String>),
     /// Bitwarden was added to the engine profile: its extension id.
     BitwardenReady(Result<String, String>),
+    /// Make a spare webview for the next tab.
+    MakeSpare,
     /// Show the latest blocked-request count in the toolbar.
     FlushBlocked,
     /// Add Bitwarden (shortly after startup).
@@ -237,6 +239,9 @@ struct App {
     placement: Option<browser_core::placement::Placement>,
     placement_dirty: bool,
     blocked_flush_pending: bool,
+    /// A ready, hidden webview for the next tab, and its tab slot.
+    spare: Option<(WebView, std::rc::Rc<std::cell::Cell<TabId>>)>,
+    spare_pending: bool,
 }
 
 /// An open drop-down menu and what it is about.
@@ -989,7 +994,53 @@ impl App {
         } else {
             (255, 255, 255, 255)
         };
+        // Use the spare webview made ahead of time if there is one (like
+        // Chrome's spare renderer): the tab then skips the engine start-up.
+        let v = match self.spare.take() {
+            Some((v, slot)) => {
+                slot.set(id);
+                let _ = v.set_bounds(bounds);
+                let _ = v.set_background_color(bg);
+                log(&format!("tab {id}: using the spare webview"));
+                v
+            }
+            None => match self.build_tab_view(std::rc::Rc::new(std::cell::Cell::new(id)), bounds, bg) {
+                Some(v) => v,
+                None => return,
+            },
+        };
+        // Web pages are loaded only after the Shield hooks are installed, so
+        // the very first page of a tab gets request blocking and scriptlets.
+        match newtab {
+            Some(html) => {
+                let _ = v.load_html(&html);
+            }
+            None => {
+                self.first_load.insert(id);
+                let _ = v.load_url(&url);
+            }
+        }
+        if (zoom - 1.0).abs() > 0.001 {
+            let _ = v.zoom(zoom);
+        }
+        self.views.insert(id, v);
+        if let Some(t) = self.tabs.get_mut(id) {
+            t.unloaded = false;
+        }
+        self.schedule_spare();
+    }
 
+    /// A hidden, empty webview with every hook installed. `slot` says which
+    /// tab it belongs to (0 = none yet: a spare), so its events reach the
+    /// right tab once it is used.
+    fn build_tab_view(
+        &mut self,
+        slot: std::rc::Rc<std::cell::Cell<TabId>>,
+        bounds: Rect,
+        bg: (u8, u8, u8, u8),
+    ) -> Option<WebView> {
+        let ev = |slot: &std::rc::Rc<std::cell::Cell<TabId>>| slot.clone();
+        let (s1, s2, s3, s4, s5) = (ev(&slot), ev(&slot), ev(&slot), ev(&slot), ev(&slot));
         let (p1, p2, p3, p4) = (
             self.proxy.clone(),
             self.proxy.clone(),
@@ -1011,74 +1062,88 @@ impl App {
             .with_initialization_script(init)
             .with_ipc_handler(move |r| {
                 let src = r.uri().to_string();
-                let _ = p1.send_event(Ev::Page(id, PageEv::Ipc(src, r.into_body())));
+                let _ = p1.send_event(Ev::Page(s1.get(), PageEv::Ipc(src, r.into_body())));
             })
             .with_document_title_changed_handler(move |t| {
-                let _ = p2.send_event(Ev::Page(id, PageEv::Title(t)));
+                let _ = p2.send_event(Ev::Page(s2.get(), PageEv::Title(t)));
             })
             .with_on_page_load_handler(move |e, url| {
                 let started = matches!(e, PageLoadEvent::Started);
-                let _ = p3.send_event(Ev::Page(id, PageEv::Load { started, url }));
+                let _ = p3.send_event(Ev::Page(s3.get(), PageEv::Load { started, url }));
             })
             .with_new_window_req_handler(move |url, _| {
                 // Popups and target=_blank links open as tabs, never windows.
-                let _ = p4.send_event(Ev::Page(id, PageEv::NewWindow(url)));
+                let _ = p4.send_event(Ev::Page(s4.get(), PageEv::NewWindow(url)));
                 NewWindowResponse::Deny
             });
         // Main-frame navigations: remember the page for third-party rules and
         // strip tracking parameters. (WebView2 reports main-frame only.)
-        {
-            b = b.with_navigation_handler(move |url| {
-                let clean = nav_shield.borrow_mut().on_navigation(id, &url);
-                match clean {
-                    Some(c) => {
-                        let _ = p5.send_event(Ev::Page(id, PageEv::Redirect(c)));
-                        false
-                    }
-                    None => true,
-                }
-            });
-        }
-        b = host::platform_builder(b, &self.engine);
-        // Web pages are loaded only after the Shield hooks are installed, so
-        // the very first page of a tab gets request blocking and scriptlets.
-        let is_web = newtab.is_none();
-        if let Some(html) = newtab {
-            b = b.with_html(html);
-        }
-        match self.host.build(b) {
-            Ok(v) => {
-                let p = self.proxy.clone();
-                shield::install(
-                    &v,
-                    id,
-                    self.shield.clone(),
-                    move |t| {
-                        let _ = p.send_event(Ev::Blocked(t));
-                    },
-                    &self.settings.tracking_prevention,
-                );
-                let p = self.proxy.clone();
-                host::on_shortcut(&v, move |c| {
-                    let _ = p.send_event(Ev::Page(id, PageEv::Shortcut(c)));
-                });
-                let p = self.proxy.clone();
-                host::on_url_changed(&v, move |u, same_doc| {
-                    let _ = p.send_event(Ev::Page(id, PageEv::Url(u, same_doc)));
-                });
-                if is_web {
-                    self.first_load.insert(id);
-                    let _ = v.load_url(&url);
-                }
-                if (zoom - 1.0).abs() > 0.001 {
-                    let _ = v.zoom(zoom);
-                }
-                self.views.insert(id, v);
-                if let Some(t) = self.tabs.get_mut(id) {
-                    t.unloaded = false;
-                }
+        b = b.with_navigation_handler(move |url| {
+            let id = s5.get();
+            if id == 0 {
+                return true;
             }
-            Err(e) => eprintln!("rust-browser: could not create webview: {e}"),
+            match nav_shield.borrow_mut().on_navigation(id, &url) {
+                Some(c) => {
+                    let _ = p5.send_event(Ev::Page(id, PageEv::Redirect(c)));
+                    false
+                }
+                None => true,
+            }
+        });
+        b = host::platform_builder(b, &self.engine);
+        let v = match self.host.build(b) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("rust-browser: could not create webview: {e}");
+                return None;
+            }
+        };
+        let p = self.proxy.clone();
+        shield::install(
+            &v,
+            slot.clone(),
+            self.shield.clone(),
+            move |t| {
+                let _ = p.send_event(Ev::Blocked(t));
+            },
+            &self.settings.tracking_prevention,
+        );
+        let (p, s) = (self.proxy.clone(), slot.clone());
+        host::on_shortcut(&v, move |c| {
+            let _ = p.send_event(Ev::Page(s.get(), PageEv::Shortcut(c)));
+        });
+        let (p, s) = (self.proxy.clone(), slot);
+        host::on_url_changed(&v, move |u, same_doc| {
+            let _ = p.send_event(Ev::Page(s.get(), PageEv::Url(u, same_doc)));
+        });
+        Some(v)
+    }
+
+    /// Make a new spare webview a moment after the last one was used, when
+    /// the browser is idle.
+    fn schedule_spare(&mut self) {
+        if self.spare.is_some() || self.spare_pending {
+            return;
+        }
+        self.spare_pending = true;
+        let p = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = p.send_event(Ev::MakeSpare);
+        });
+    }
+
+    fn make_spare(&mut self) {
+        self.spare_pending = false;
+        if self.spare.is_some() || self.exit.is_some() {
+            return;
+        }
+        let slot = std::rc::Rc::new(std::cell::Cell::new(0));
+        let bounds = self.content_rect();
+        if let Some(v) = self.build_tab_view(slot.clone(), bounds, (255, 255, 255, 255)) {
+            log("spare webview ready");
+            self.spare = Some((v, slot));
         }
     }
 
@@ -2476,6 +2541,8 @@ fn main() -> wry::Result<()> {
         placement,
         placement_dirty: false,
         blocked_flush_pending: false,
+        spare: None,
+        spare_pending: false,
         reporter: fleet
             .is_client()
             .then(|| browser_core::fleet::Reporter::start(&fleet, dir.join("outbox.jsonl"))),
@@ -2612,6 +2679,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::Menu(src, body)) => app.on_menu(&src, &body),
             Event::UserEvent(Ev::BitwardenStart) => app.start_bitwarden(false),
             Event::UserEvent(Ev::FlushBlocked) => app.flush_blocked(),
+            Event::UserEvent(Ev::MakeSpare) => app.make_spare(),
             Event::UserEvent(Ev::FiltersUpdated(bytes)) => {
                 app.shield.borrow_mut().filters.replace(&bytes);
                 app.render();
@@ -2656,6 +2724,7 @@ fn main() -> wry::Result<()> {
             }
             app.bw_popup = None;
             app.menu = None;
+            app.spare = None;
             app.views.clear();
             app.host.window.set_visible(false);
             if restart {

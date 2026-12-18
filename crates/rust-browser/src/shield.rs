@@ -91,7 +91,8 @@ pub const COLLECT_JS: &str = "(function(){function go(){var c=new Set(),i=new Se
 /// Hook a tab's webview: check every request against the filters.
 pub fn install(
     wv: &wry::WebView,
-    tab: TabId,
+    // Which tab the webview belongs to (set later for a spare webview).
+    tab_slot: std::rc::Rc<std::cell::Cell<TabId>>,
     shield: SharedShield,
     on_blocked: impl Fn(TabId) + 'static,
     tracking_level: &str,
@@ -207,6 +208,7 @@ pub fn install(
         let _ = core.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
+                let tab = tab_slot.get();
                 let req = args.Request()?;
                 let mut p = PWSTR::null();
                 req.Uri(&mut p)?;
