@@ -3,6 +3,14 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.8 - 2026-12-19
+
+### New
+- **More bookmarks drop-down.** When the bookmarks bar is full, the bookmarks that don't fit go into a » button at the end of the bar. Click it to see and open the rest. The bar adjusts as you resize the window.
+
+### Fixed
+- **Music and videos continue where they were after a tab sleeps.** When a background tab was put to sleep to save memory, waking it reloaded the page and the song or video started from the beginning (for example YouTube Music). Rust Browser now remembers where it was and puts the player back at that spot, paused, when you return. It's remembered across restarts too.
+
 ## 0.9.7 - 2026-12-19
 
 ### New

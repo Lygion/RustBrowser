@@ -20,6 +20,10 @@ pub struct Tab {
     pub loading: bool,
     #[serde(skip)]
     pub last_active_ms: u64,
+    /// Where a song or video on the page was (page address, seconds), so a
+    /// tab that was put to sleep continues from there instead of restarting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<(String, f64)>,
     /// The page is playing sound right now.
     #[serde(skip)]
     pub audible: bool,
@@ -113,6 +117,7 @@ impl TabManager {
             island: None,
             audible: false,
             muted: false,
+            media: None,
         };
         let pos = match (after_active, self.active.and_then(|a| self.index_of(a))) {
             (true, Some(i)) => i + 1,

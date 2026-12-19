@@ -83,6 +83,16 @@ fn human_size(b: u64) -> String {
     if u == "B" { format!("{b} B") } else { format!("{v:.1} {u}") }
 }
 
+/// Put the page's song or video back at `t` seconds once the player is
+/// ready, paused (it was paused when the tab went to sleep: playing tabs
+/// are never put to sleep).
+fn resume_media_js(t: f64) -> String {
+    format!(
+        "(function(){{var t={t},n=0;function go(){{var m=[].slice.call(document.querySelectorAll('video,audio')).find(function(x){{return x.duration>t}});\
+if(m){{m.currentTime=t;m.pause();var k=0,h=setInterval(function(){{if(!m.paused&&!(navigator.userActivation&&navigator.userActivation.hasBeenActive))m.pause();if(++k>6)clearInterval(h)}},500);return}}if(++n<60)setTimeout(go,500)}}go()}})()"
+    )
+}
+
 /// The page shown instead of a known phishing or malware site.
 fn guard_page(url: &str) -> String {
     let host = browser_core::prewarm::clean_host(url).unwrap_or_default();
@@ -279,6 +289,8 @@ struct App {
     bg_last: Option<(Option<TabId>, TabId)>,
     /// Tabs whose first page is still loading (retried once if it comes up blank).
     first_load: std::collections::HashSet<TabId>,
+    /// Tabs woken from sleep whose song or video should jump back to where it was.
+    resume_media: HashMap<TabId, f64>,
     /// The window's normal (not maximized) spot and size, saved on close.
     placement: Option<browser_core::placement::Placement>,
     placement_dirty: bool,
@@ -826,6 +838,30 @@ impl App {
         self.downloads.truncate(30);
     }
 
+    /// The » at the end of the bookmarks bar: the bookmarks that didn't fit.
+    fn bookmarks_menu(&mut self, from: usize, x: f64) {
+        let mut items: Vec<Value> = self
+            .bookmarks
+            .items()
+            .iter()
+            .take(100)
+            .skip(from)
+            .take(30)
+            .map(|b| {
+                let label = if b.title.trim().is_empty() { b.url.clone() } else { b.title.clone() };
+                json!({ "icon": "\u{2606}", "label": label, "action": "bm_go", "args": { "id": b.id } })
+            })
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        items.push(json!({ "type": "sep" }));
+        items.push(json!({ "icon": "\u{2630}", "label": "All bookmarks", "action": "bm_all" }));
+        let x = (self.size.0 - MENU_W - 8.0).min(x).max(8.0);
+        let y = self.bar_h() - 2.0;
+        self.open_menu(json!({ "kind": "bookmarks", "items": items, "y": y }), x);
+    }
+
     fn downloads_menu(&mut self, x: f64) {
         let mut items = Vec::new();
         for d in self.downloads.iter().take(10) {
@@ -980,6 +1016,14 @@ impl App {
                     downloads::cancel(k);
                 }
             }
+            "bm_go" => {
+                let url = self.bookmarks.items().iter().find(|b| Some(b.id) == m["id"].as_u64().map(|i| i as _)).map(|b| b.url.clone());
+                if let Some(url) = url {
+                    let here = self.tabs.active_id();
+                    self.open_from(here, &url, false);
+                }
+            }
+            "bm_all" => self.open_internal(BOOKMARKS_URL),
             "dl_folder" => {
                 let dir = downloads::folder(&self.settings.download_dir).unwrap_or_else(downloads::default_folder);
                 let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
@@ -1207,6 +1251,12 @@ impl App {
             }
             None => {
                 self.first_load.insert(id);
+                // Woken from sleep: continue the song or video where it was.
+                if let Some((u, t)) = self.tabs.get(id).and_then(|t| t.media.clone())
+                    && u == url
+                {
+                    self.resume_media.insert(id, t);
+                }
                 let _ = v.load_url(&url);
             }
         }
@@ -2095,6 +2145,7 @@ impl App {
                 }
             }
             "dl_menu" => self.downloads_menu(m["x"].as_f64().unwrap_or(0.0)),
+            "bm_more" => self.bookmarks_menu(m["from"].as_u64().unwrap_or(0) as usize, m["x"].as_f64().unwrap_or(0.0)),
             "island_toggle" => {
                 if let Some(i) = m["island"].as_u64() {
                     self.close_popup();
@@ -2271,6 +2322,17 @@ impl App {
                     Some("pop_close") => self.close_popup(),
                     // The next new tab from this page should open in the background.
                     Some("bg_link") => self.bg_click = Some((id, std::time::Instant::now())),
+                    // Where the page's song or video is.
+                    Some("media") => {
+                        let (Some(url), Some(time)) = (m["url"].as_str(), m["time"].as_f64()) else { return };
+                        if let Some(t) = self.tabs.get_mut(id)
+                            && url.starts_with("http")
+                            && url.len() < 4096
+                            && time.is_finite()
+                        {
+                            t.media = (time >= 5.0).then(|| (url.to_string(), time.min(1.0e6)));
+                        }
+                    }
                     // Pointing at a link: is it what it says?
                     Some("link") => self.check_link(id, &m),
                     // The warning page for a blocked site (shown only in its tab).
@@ -2456,6 +2518,14 @@ impl App {
                 }
                 if started && url.starts_with("http") {
                     self.guard_pages.remove(&id);
+                }
+                if !started
+                    && url.starts_with("http")
+                    && let Some(t) = self.resume_media.remove(&id)
+                    && let Some(v) = self.views.get(&id)
+                {
+                    log(&format!("tab {id}: continuing media at {t}s"));
+                    let _ = v.evaluate_script(&resume_media_js(t));
                 }
                 if url.starts_with("http") {
                     // (The navigation hook already recorded the page.)
@@ -3096,6 +3166,7 @@ fn main() -> wry::Result<()> {
         bg_click: None,
         bg_last: None,
         first_load: Default::default(),
+        resume_media: HashMap::new(),
         placement,
         placement_dirty: false,
         blocked_flush_pending: false,

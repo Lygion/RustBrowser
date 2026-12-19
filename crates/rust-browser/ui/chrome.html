@@ -98,6 +98,9 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 .bm #bmbar{display:flex}
 .bmi{display:flex;align-items:center;gap:6px;max-width:180px;height:24px;padding:0 8px;border:0;border-radius:6px;background:none;color:var(--fg);font-size:12px;white-space:nowrap;flex:none}
 .bmi:hover{background:var(--tab)}
+.bmi[hidden]{display:none}
+#bmmore{font-size:15px;padding:0 9px;margin-left:auto}
+#bmmore:not([hidden])+#bmall{margin-left:0}
 .bmi span{overflow:hidden;text-overflow:ellipsis}
 .bmi .ic{width:14px;height:14px;flex-basis:14px;font-size:9px}
 .bmi .ic img{width:14px;height:14px}
@@ -388,7 +391,7 @@ function renderBookmarks() {
   $("star").style.visibility = /^(https?|file):/.test(S.url || "") ? "" : "hidden";
   const list = S.bookmarks || [];
   const key = JSON.stringify(list);
-  if (key === bmKey) return; // unchanged: keep the elements (and their icons)
+  if (key === bmKey) { fitBookmarks(); return; } // unchanged: keep the elements (and their icons)
   bmKey = key;
   const bar = $("bmbar"); bar.textContent = "";
   for (const b of list) {
@@ -400,10 +403,35 @@ function renderBookmarks() {
     el.onmousedown = (e) => { if (e.button === 1) e.preventDefault(); };
     bar.append(el);
   }
+  // Bookmarks that don't fit go in a » drop-down at the end of the bar.
+  const more = document.createElement("button"); more.className = "bmi"; more.id = "bmmore"; more.textContent = "\u00bb";
+  more.title = "More bookmarks";
+  more.onclick = () => {
+    const first = [...bar.querySelectorAll(".bmi[data-i]")].findIndex((x) => x.hidden);
+    if (first >= 0) { openMenuFor = "bm"; send({ t: "bm_more", from: first, x: more.getBoundingClientRect().right - 300 }); }
+  };
   const all = document.createElement("button"); all.className = "bmi"; all.id = "bmall"; all.textContent = "All bookmarks";
   all.onclick = () => cmd("bookmarks");
-  bar.append(all);
+  bar.append(more, all);
+  [...bar.querySelectorAll(".bmi")].slice(0, list.length).forEach((el, i) => { el.dataset.i = i; });
+  fitBookmarks();
 }
+// Hide the bookmarks that would run past the window edge; the » button
+// lists them.
+function fitBookmarks() {
+  const bar = $("bmbar"), more = $("bmmore"), all = $("bmall");
+  if (!more || !S.bmBar) return;
+  const items = [...bar.querySelectorAll(".bmi[data-i]")];
+  items.forEach((el) => { el.hidden = false; });
+  more.hidden = true;
+  const limit = () => bar.clientWidth - 8 - all.offsetWidth;
+  if (!items.length || items[items.length - 1].offsetLeft + items[items.length - 1].offsetWidth <= limit()) return;
+  more.hidden = false;
+  const room = limit() - more.offsetWidth - 4;
+  let cut = false;
+  for (const el of items) { if (cut || el.offsetLeft + el.offsetWidth > room) { el.hidden = true; cut = true; } }
+}
+addEventListener("resize", fitBookmarks);
 function renderWindow() {
   document.documentElement.classList.toggle("max", !!S.maximized);
   $("wmax").innerHTML = S.maximized ? "&#xE923;" : "&#xE922;";

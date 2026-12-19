@@ -114,3 +114,19 @@ window.addEventListener("pointerdown", () => {
   document.addEventListener("auxclick", stop, true);
   addEventListener("scroll", () => { if (box && !box.dataset.asking) hide(); }, true);
 })();
+// Remember where a song or video is (every few seconds, and on pause or
+// seek), so if the tab is put to sleep it continues from the same spot.
+(function () {
+  if (window.top !== window) return;
+  let last = 0;
+  const report = (e) => {
+    const m = e.target;
+    if (!(m instanceof HTMLMediaElement) || !(m.duration > 30) || !isFinite(m.currentTime)) return;
+    const now = Date.now();
+    if (e.type === "timeupdate" && now - last < 5000) return;
+    last = now;
+    const t = e.type === "ended" ? 0 : Math.floor(m.currentTime);
+    window.ipc.postMessage(JSON.stringify({ t: "media", url: location.href, time: t }));
+  };
+  for (const ev of ["timeupdate", "pause", "seeked", "ended"]) document.addEventListener(ev, report, true);
+})();
