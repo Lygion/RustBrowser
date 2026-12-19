@@ -3,6 +3,11 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.9 - 2026-12-20
+
+### New
+- **Pick folders instead of typing them.** In Options, the download folder and the site cache folder now have a Browse button that opens Windows' folder picker. You can still type or paste a path if you prefer.
+
 ## 0.9.8 - 2026-12-19
 
 ### New

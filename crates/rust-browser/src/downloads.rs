@@ -258,3 +258,28 @@ pub fn open(path: &Path, show_in_folder: bool) {
     }
     let _ = cmd.spawn();
 }
+
+/// Windows' folder picker, starting in `start`. None if cancelled.
+pub fn pick_folder(owner: isize, title: &str, start: Option<&Path>) -> Option<PathBuf> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::*;
+    use windows_core::HSTRING;
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dlg.GetOptions().ok()?;
+        dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST).ok()?;
+        let _ = dlg.SetTitle(&HSTRING::from(title));
+        if let Some(dir) = start.filter(|d| d.is_dir())
+            && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(dir.as_os_str()), None)
+        {
+            let _ = dlg.SetFolder(&item);
+        }
+        dlg.Show(Some(HWND(owner as *mut _))).ok()?;
+        let item = dlg.GetResult().ok()?;
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        path.map(PathBuf::from)
+    }
+}

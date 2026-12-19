@@ -2035,6 +2035,21 @@ impl App {
                 self.history.clear();
                 let _ = self.history.save(&self.paths.history);
             }
+            "pick_download_dir" | "pick_cache_dir" => {
+                let owner = {
+                    use tao::platform::windows::WindowExtWindows;
+                    self.host.window.hwnd()
+                };
+                let (key, title, start) = if cmd == "pick_download_dir" {
+                    let d = downloads::folder(&self.settings.download_dir).unwrap_or_else(downloads::default_folder);
+                    ("download_dir", "Choose the download folder", d)
+                } else {
+                    ("cache_dir", "Choose the site cache folder", self.engine.cache_dir.clone())
+                };
+                if let Some(p) = downloads::pick_folder(owner, title, Some(&start)) {
+                    self.set_option(key, json!(p.display().to_string()));
+                }
+            }
             "make_default" => {
                 default_browser::register(&self.exe);
                 default_browser::open_settings();
@@ -2451,7 +2466,8 @@ impl App {
                                 c.as_str(),
                                 "restart" | "clear_history" | "clear_cache" | "update_filters"
                                     | "check_updates" | "changelog" | "open_settings" | "dashboard"
-                                    | "bitwarden_reinstall" | "make_default"
+                                    | "bitwarden_reinstall" | "make_default" | "pick_download_dir"
+                                    | "pick_cache_dir"
                             ) {
                                 self.run(&c);
                                 self.refresh_options();
