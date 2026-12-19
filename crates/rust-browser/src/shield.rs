@@ -26,6 +26,11 @@ pub struct Shield {
     pub page_urls: HashMap<TabId, String>,
     /// Requests blocked on each tab's current page.
     pub blocked: HashMap<TabId, u32>,
+    /// Link check: known phishing and malware sites.
+    pub guard: browser_core::linkguard::Blocklist,
+    pub guard_on: bool,
+    /// Listed sites the user chose to open anyway (this session only).
+    pub guard_allowed: HashSet<String>,
 }
 
 pub type SharedShield = Rc<RefCell<Shield>>;
@@ -39,6 +44,9 @@ impl Shield {
             off_sites: s.blocking_off_sites.iter().cloned().collect(),
             page_urls: HashMap::new(),
             blocked: HashMap::new(),
+            guard: Default::default(),
+            guard_on: s.link_guard,
+            guard_allowed: HashSet::new(),
         }))
     }
 
@@ -63,6 +71,13 @@ impl Shield {
         self.page_urls.insert(tab, url.to_string());
         self.blocked.insert(tab, 0);
         None
+    }
+
+    /// Should opening this address be stopped with a warning?
+    pub fn guard_blocks(&self, url: &str) -> bool {
+        self.guard_on
+            && self.guard.listed(url)
+            && !browser_core::prewarm::clean_host(url).is_some_and(|h| self.guard_allowed.contains(&h))
     }
 
     pub fn forget(&mut self, tab: TabId) {

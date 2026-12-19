@@ -255,6 +255,55 @@ pub fn update_in_background(done: impl FnOnce(Vec<u8>) + Send + 'static) {
     });
 }
 
+/// Phishing and malware site lists for the link check (malware-filter,
+/// CC BY-SA 4.0), each with mirrors in case one is down.
+const GUARD_LISTS: &[(&str, &[&str])] = &[
+    ("phishing-filter", &[
+        "https://malware-filter.gitlab.io/malware-filter/phishing-filter.txt",
+        "https://curbengh.github.io/phishing-filter/phishing-filter.txt",
+        "https://malware-filter.pages.dev/phishing-filter.txt",
+    ]),
+    ("urlhaus-filter-online", &[
+        "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-online.txt",
+        "https://curbengh.github.io/urlhaus-filter/urlhaus-filter-online.txt",
+        "https://malware-filter.pages.dev/urlhaus-filter-online.txt",
+    ]),
+];
+
+/// Load the phishing / malware lists, downloading them first if they're
+/// missing or a day old. Runs on a background thread.
+pub fn guard_lists_in_background(done: impl FnOnce(browser_core::linkguard::Blocklist) + Send + 'static) {
+    std::thread::spawn(move || {
+        let dir = dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let mut texts = Vec::new();
+        for (name, urls) in GUARD_LISTS {
+            let path = dir.join(format!("{name}.txt"));
+            let stale = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .map(|t| SystemTime::now().duration_since(t).unwrap_or_default() > MAX_AGE)
+                .unwrap_or(true);
+            if stale {
+                let tmp = dir.join(format!("{name}.download"));
+                for url in *urls {
+                    if download(url, &tmp)
+                        && std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 1000)
+                    {
+                        let _ = std::fs::rename(&tmp, &path);
+                        break;
+                    }
+                }
+                let _ = std::fs::remove_file(&tmp);
+            }
+            if let Ok(t) = std::fs::read_to_string(&path) {
+                texts.push(t);
+            }
+        }
+        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        done(browser_core::linkguard::Blocklist::parse(&refs));
+    });
+}
+
 pub fn download(url: &str, to: &std::path::Path) -> bool {
     let mut cmd = std::process::Command::new("curl");
     cmd.args([

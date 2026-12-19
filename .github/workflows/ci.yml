@@ -29,6 +29,18 @@ jobs:
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           & $iscc /Qp "/DAppVersion=$v" installer\RustBrowser.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Link check lists reachable (information only)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          foreach ($u in 'https://malware-filter.gitlab.io/malware-filter/phishing-filter.txt',
+                         'https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-online.txt',
+                         'https://curbengh.github.io/phishing-filter/phishing-filter.txt',
+                         'https://malware-filter.pages.dev/urlhaus-filter-online.txt') {
+            $t = curl.exe -sSfL --compressed --max-time 60 $u
+            $rules = ($t | Where-Object { $_.StartsWith('||') }).Count
+            "$u -> $($t.Count) lines, $rules rules"
+          }
       - name: Installer smoke test (silent install, files, uninstall)
         shell: pwsh
         run: |

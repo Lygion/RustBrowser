@@ -10,6 +10,7 @@ pub mod feedback;
 pub mod fleet;
 pub mod history;
 pub mod instance;
+pub mod linkguard;
 pub mod memory;
 pub mod omnibox;
 pub mod placement;

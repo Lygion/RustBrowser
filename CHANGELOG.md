@@ -7,6 +7,7 @@ version without one, and Rust Browser shows it before and after updating.
 
 ### New
 - **Mute tabs from the tab bar.** A tab that's playing sound shows a speaker icon. Click it to mute that tab, and click it again to unmute. A muted tab keeps a crossed-out speaker so you can find it later. You can also mute or unmute from the tab's right-click menu.
+- **Links are checked before you open them.** Point at a link and, if it's disguised, a warning appears next to it saying where it really goes and why it looks wrong. For example, an email button that says "Accept Google Calendar invitation" but opens google-invites.com. Rust Browser also spots addresses that copy a brand name, `google.com@other-site` tricks, look-alike letters, bare number addresses and short links that hide where they go, and it reads through Gmail and Outlook link wrappers. A dangerous link needs a second click to open. Known phishing and malware sites, from the free malware-filter lists used by uBlock Origin and updated daily, are stopped with a warning page. Everything is checked on your computer: the links you point at aren't sent anywhere. It's on by default, in Options → Privacy.
 - **Updates are checked every hour.** Besides checking when it opens, Rust Browser now looks for a new version every hour while it's running, so you see the update button soon after a release. Updates are still installed only when you click Update, and you can turn the check off in Options → Updates.
 
 ## 0.9.6 - 2026-12-19

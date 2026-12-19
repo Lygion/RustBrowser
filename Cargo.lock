@@ -141,9 +141,10 @@ dependencies = [
 
 [[package]]
 name = "browser-core"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "dirs 6.0.0",
+ "psl",
  "serde",
  "serde_json",
 ]
@@ -1652,9 +1653,9 @@ dependencies = [
 
 [[package]]
 name = "psl"
-version = "2.1.280"
+version = "2.1.281"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81994f2abe983e828d924803ec8acc3b2067d080b48315f7a636315b127075c4"
+checksum = "5bcf1e3d8eb325ab08fe8d234ee08fd869b5bee493cc7b8dee8b23554d7fa5db"
 dependencies = [
  "psl-types",
 ]
@@ -1730,7 +1731,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rust-browser"
-version = "0.9.6"
+version = "0.9.7"
 dependencies = [
  "adblock",
  "browser-core",

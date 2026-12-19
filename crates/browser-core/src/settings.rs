@@ -55,6 +55,9 @@ pub struct Settings {
     /// first run). Needs a restart to turn on or off.
     pub bitwarden: bool,
     /// Ask where to save each download (Windows' Save As dialog).
+    /// Check links when you point at them, and stop known phishing and
+    /// malware sites.
+    pub link_guard: bool,
     pub ask_download_location: bool,
     /// Where downloads go when not asking ("" = the Downloads folder).
     pub download_dir: String,
@@ -83,6 +86,7 @@ impl Default for Settings {
             clear_site_data_on_close: false,
             show_bookmarks_bar: true,
             bitwarden: true,
+            link_guard: true,
             ask_download_location: true,
             download_dir: String::new(),
             speed_dial: vec![

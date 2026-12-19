@@ -66,6 +66,8 @@ const HISTORY_URL: &str = "rustbrowser://history";
 const BOOKMARKS_HTML: &str = include_str!("../ui/bookmarks.html");
 /// Drop-down menus (tab islands, tab right-click) drawn over the page.
 const MENU_HTML: &str = include_str!("../ui/menu.html");
+/// Shown instead of a known phishing or malware site.
+const GUARD_HTML: &str = include_str!("../ui/guard.html");
 const MENU_W: f64 = 300.0;
 /// The Bookmarks page.
 const BOOKMARKS_URL: &str = "rustbrowser://bookmarks";
@@ -79,6 +81,18 @@ fn human_size(b: u64) -> String {
         b => (b as f64, "B"),
     };
     if u == "B" { format!("{b} B") } else { format!("{v:.1} {u}") }
+}
+
+/// The page shown instead of a known phishing or malware site.
+fn guard_page(url: &str) -> String {
+    let host = browser_core::prewarm::clean_host(url).unwrap_or_default();
+    GUARD_HTML
+        .replace("__HOST__", &html_escape(&host))
+        .replace("__URL__", &html_escape(url))
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
 fn is_blank(url: &str) -> bool {
@@ -156,6 +170,8 @@ pub enum Ev {
     Menu(String, String),
     /// The Bitwarden pop-up opened a link: show it in a tab.
     PopupLink(String),
+    /// The phishing and malware site lists for the link check.
+    GuardList(browser_core::linkguard::Blocklist),
     /// Rust Browser was started again (a link from another app, the taskbar
     /// icon): open these in tabs and bring the window forward.
     OpenUrls(Vec<String>),
@@ -181,6 +197,8 @@ pub enum PageEv {
     Url(String, bool),
     /// The page started (true) or stopped playing sound.
     Audio(bool),
+    /// Opening a known phishing or malware site was stopped.
+    Dangerous(String),
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -274,6 +292,10 @@ struct App {
     prerender_gen: u64,
     /// When the spare webview was made (it's dropped if it sits unused).
     spare_since: Instant,
+    /// Tabs showing the blocked-site warning, with the address that was stopped.
+    guard_pages: HashMap<TabId, String>,
+    /// When the phishing and malware lists were last loaded.
+    guard_loaded: Instant,
     /// When updates were last looked for.
     last_update_check: Instant,
     /// Recent downloads, newest first.
@@ -574,7 +596,7 @@ impl App {
             "private_mode", "clear_site_data_on_close", "show_bookmarks_bar", "search_url", "restore_session", "theme",
             "accent", "hardware_acceleration", "cache_size_mb", "cache_dir", "unload_idle_minutes",
             "max_loaded_background_tabs", "block_ads", "anti_tracking", "tracking_prevention",
-            "blocking_off_sites", "check_for_updates", "bitwarden", "ask_download_location", "download_dir",
+            "blocking_off_sites", "check_for_updates", "bitwarden", "ask_download_location", "download_dir", "link_guard",
         ];
         if !ALLOWED.contains(&key) {
             return;
@@ -603,7 +625,11 @@ impl App {
         {
             let mut sh = self.shield.borrow_mut();
             sh.block_ads = self.settings.block_ads;
+            sh.guard_on = self.settings.link_guard;
             sh.off_sites = self.settings.blocking_off_sites.iter().cloned().collect();
+        }
+        if self.settings.link_guard && self.shield.borrow().guard.is_empty() {
+            self.load_guard_lists();
         }
         if self.private() && !was_private {
             self.forget_saved_browsing();
@@ -1257,6 +1283,10 @@ impl App {
                 sh.blocked.insert(0, 0);
                 return true;
             }
+            if nav_shield.borrow().guard_blocks(&url) {
+                let _ = p5.send_event(Ev::Page(id, PageEv::Dangerous(url)));
+                return false;
+            }
             match nav_shield.borrow_mut().on_navigation(id, &url) {
                 Some(c) => {
                     let _ = p5.send_event(Ev::Page(id, PageEv::Redirect(c)));
@@ -1604,6 +1634,33 @@ impl App {
         }
         w.set_focus();
         self.render();
+    }
+
+    /// Load (and, once a day, download) the phishing and malware lists.
+    fn load_guard_lists(&mut self) {
+        self.guard_loaded = Instant::now();
+        if !self.settings.link_guard {
+            return;
+        }
+        let p = self.proxy.clone();
+        filters::guard_lists_in_background(move |list| {
+            let _ = p.send_event(Ev::GuardList(list));
+        });
+    }
+
+    /// The page asks about the link under the pointer; answer in the page.
+    fn check_link(&self, id: TabId, m: &Value) {
+        let sh = self.shield.borrow();
+        if !sh.guard_on {
+            return;
+        }
+        let (Some(n), Some(href)) = (m["n"].as_u64(), m["href"].as_str()) else { return };
+        let text: String = m["text"].as_str().unwrap_or("").chars().take(300).collect();
+        let Some(v) = browser_core::linkguard::analyze(href, &text, &sh.guard) else { return };
+        if let Some(view) = self.views.get(&id) {
+            let js = format!("window.__rbLinkVerdict&&window.__rbLinkVerdict({n},{})", json!(v));
+            let _ = view.evaluate_script(&js);
+        }
     }
 
     /// The speaker on a tab (or its menu): mute or unmute it.
@@ -2214,6 +2271,25 @@ impl App {
                     Some("pop_close") => self.close_popup(),
                     // The next new tab from this page should open in the background.
                     Some("bg_link") => self.bg_click = Some((id, std::time::Instant::now())),
+                    // Pointing at a link: is it what it says?
+                    Some("link") => self.check_link(id, &m),
+                    // The warning page for a blocked site (shown only in its tab).
+                    Some(g @ ("guard_go" | "guard_close"))
+                        if is_own_page_source(&src) && self.guard_pages.contains_key(&id) =>
+                    {
+                        let url = self.guard_pages.remove(&id).unwrap_or_default();
+                        if g == "guard_close" {
+                            self.close_tab(id);
+                        } else {
+                            if let Some(h) = browser_core::prewarm::clean_host(&url) {
+                                self.shield.borrow_mut().guard_allowed.insert(h);
+                            }
+                            log("blocked site opened anyway");
+                            if let Some(v) = self.views.get(&id) {
+                                let _ = v.load_url(&url);
+                            }
+                        }
+                    }
                     // Class names / ids found on the page: hide generic ad slots.
                     Some("cosmetic") => {
                         let list = |k: &str| -> Vec<String> {
@@ -2324,6 +2400,20 @@ impl App {
                     _ => {}
                 }
             }
+            PageEv::Dangerous(url) => {
+                log(&format!("tab {id}: stopped a listed site"));
+                self.first_load.remove(&id);
+                self.guard_pages.insert(id, url.clone());
+                if let Some(t) = self.tabs.get_mut(id) {
+                    t.url = url.clone();
+                    t.title = "Dangerous site blocked".into();
+                    t.loading = false;
+                }
+                if let Some(v) = self.views.get(&id) {
+                    let _ = v.load_html(&guard_page(&url));
+                }
+                self.render();
+            }
             PageEv::Audio(playing) => {
                 if let Some(t) = self.tabs.get_mut(id)
                     && t.audible != playing
@@ -2363,6 +2453,9 @@ impl App {
                 }
                 if !started && !is_blank(&url) {
                     self.first_load.remove(&id);
+                }
+                if started && url.starts_with("http") {
+                    self.guard_pages.remove(&id);
                 }
                 if url.starts_with("http") {
                     // (The navigation hook already recorded the page.)
@@ -2632,6 +2725,9 @@ impl App {
         self.enforce_memory_policy();
         self.suspend_idle_tabs();
         self.drop_idle_spare();
+        if self.guard_loaded.elapsed() > Duration::from_secs(24 * 3600) {
+            self.load_guard_lists();
+        }
         if self.dirty {
             self.save();
         }
@@ -3009,6 +3105,8 @@ fn main() -> wry::Result<()> {
         prerender_gen: 0,
         spare_since: Instant::now(),
         last_update_check: Instant::now(),
+        guard_pages: HashMap::new(),
+        guard_loaded: Instant::now(),
         downloads: Vec::new(),
         dl_policy: std::rc::Rc::new(std::cell::RefCell::new((
             settings_for_shield.ask_download_location,
@@ -3066,6 +3164,7 @@ fn main() -> wry::Result<()> {
     if filters::needs_update() {
         app.update_filters();
     }
+    app.load_guard_lists();
 
     // Keep the default-browser registration pointing at this program.
     {
@@ -3156,6 +3255,10 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::FlushBlocked) => app.flush_blocked(),
             Event::UserEvent(Ev::MakeSpare) => app.make_spare(),
             Event::UserEvent(Ev::OpenUrls(urls)) => app.open_urls(urls),
+            Event::UserEvent(Ev::GuardList(list)) => {
+                log(&format!("link check: {} known bad sites", list.len()));
+                app.shield.borrow_mut().guard = list;
+            }
             Event::UserEvent(Ev::FiltersUpdated(bytes)) => {
                 app.shield.borrow_mut().filters.replace(&bytes);
                 app.render();
