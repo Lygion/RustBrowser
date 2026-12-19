@@ -17,11 +17,23 @@
 use serde::Serialize;
 
 /// Sites from the phishing / malware lists: whole hosts, and single pages
-/// (host + path) on otherwise normal sites.
+/// (host + path) on otherwise normal sites. The lists have a quarter of a
+/// million entries, so only a 64-bit fingerprint of each is kept (about
+/// 2 MB in all, instead of over 15 MB of text).
 #[derive(Default, Debug, Clone)]
 pub struct Blocklist {
-    hosts: Vec<Box<str>>,
-    urls: Vec<Box<str>>,
+    hosts: Vec<u64>,
+    urls: Vec<u64>,
+}
+
+/// FNV-1a: a fixed, fast fingerprint (the same on every run).
+fn fp(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
 }
 
 impl Blocklist {
@@ -39,9 +51,9 @@ impl Blocklist {
                 }
                 let rule = rule.to_ascii_lowercase();
                 if rule.contains('/') {
-                    b.urls.push(rule.trim_end_matches('/').into());
+                    b.urls.push(fp(rule.trim_end_matches('/')));
                 } else {
-                    b.hosts.push(rule.into());
+                    b.hosts.push(fp(&rule));
                 }
             }
         }
@@ -63,7 +75,7 @@ impl Blocklist {
     }
 
     fn has_host(&self, h: &str) -> bool {
-        self.hosts.binary_search_by(|x| (**x).cmp(h)).is_ok()
+        self.hosts.binary_search(&fp(h)).is_ok()
     }
 
     /// Is this address on a list? (The host or any parent domain, or this
@@ -91,7 +103,7 @@ impl Blocklist {
         let without = format!("{}{}", p.host_port, path);
         [with_query.as_str(), without.as_str()]
             .iter()
-            .any(|k| self.urls.binary_search_by(|x| (**x).cmp(k)).is_ok())
+            .any(|k| self.urls.binary_search(&fp(k)).is_ok())
     }
 }
 
