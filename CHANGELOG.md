@@ -3,6 +3,11 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.10 - 2026-12-20
+
+### Fixed
+- **Sites that load forever or come up half-drawn.** Sometimes a site you use a lot, like Gmail, kept loading and showed up without its icons, pictures or profile photos. This is a known bug in Microsoft's WebView2 engine: when a browser checks page requests (as Rust Browser's ad blocker does), a site's background helper (its "service worker") can get stuck while starting, and everything it should deliver waits forever. Rust Browser now notices a page that's still loading after 8 seconds, finds a helper that's stuck starting and restarts it, so the page finishes loading.
+
 ## 0.9.9 - 2026-12-20
 
 ### New
