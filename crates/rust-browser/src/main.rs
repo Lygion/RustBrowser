@@ -1389,19 +1389,26 @@ impl App {
         Some(v)
     }
 
-    /// A tiny page for the spare webview that opens connections to your
-    /// most visited sites, so their first page load skips the handshake.
-    fn preconnect_page(&self) -> String {
-        let mut h = String::from("<!doctype html><meta charset=utf-8><title></title>");
-        if !self.private() {
-            for (_, url) in self.history.top_sites(8) {
-                let origin = url.trim_end_matches('/');
-                if origin.starts_with("http") && !origin.contains(['"', '<', '>']) {
-                    h.push_str(&format!("<link rel=preconnect href=\"{origin}\">"));
-                }
-            }
-        }
-        h
+    /// Script for the spare webview's empty page that opens connections to
+    /// your most visited sites, so their first page load skips the
+    /// handshake. (Run in the blank page the engine starts with: loading a
+    /// page of our own would leave it in the tab's history, so Back would
+    /// go to a blank page.)
+    fn preconnect_js(&self) -> String {
+        let origins: Vec<String> = if self.private() {
+            Vec::new()
+        } else {
+            self.history
+                .top_sites(8)
+                .into_iter()
+                .map(|(_, u)| u.trim_end_matches('/').to_string())
+                .filter(|o| o.starts_with("http"))
+                .collect()
+        };
+        format!(
+            "(function(){{{}.forEach(function(o){{var l=document.createElement('link');l.rel='preconnect';l.href=o;(document.head||document.documentElement).appendChild(l);}})}})()",
+            json!(origins)
+        )
     }
 
     /// Open a connection to a site you're typing, so it's ready on Enter.
@@ -1454,11 +1461,10 @@ impl App {
         if self.prerender.as_ref().is_some_and(|p| p.generation == generation) {
             self.prerender = None;
             self.shield.borrow_mut().forget(0);
-            let page = self.preconnect_page();
-            if let Some((v, _)) = &self.spare {
-                let _ = v.load_html(&page);
-                host::set_muted(v, false);
-            }
+            // Close it rather than reuse it: the page would stay in the next
+            // tab's Back history.
+            self.spare = None;
+            self.schedule_spare();
             log("page loaded ahead of time was not opened; dropped");
         }
     }
@@ -1553,7 +1559,7 @@ impl App {
         let bounds = self.content_rect();
         if let Some(v) = self.build_tab_view(slot.clone(), bounds, (255, 255, 255, 255)) {
             log("spare webview ready");
-            let _ = v.load_html(&self.preconnect_page());
+            let _ = v.evaluate_script(&self.preconnect_js());
             // Hidden and empty: let the engine keep it as small as it can.
             host::set_foreground(&v, false);
             self.spare = Some((v, slot));

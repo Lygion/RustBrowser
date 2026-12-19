@@ -8,6 +8,9 @@ version without one, and Rust Browser shows it before and after updating.
 ### New
 - **Pick folders instead of typing them.** In Options, the download folder and the site cache folder now have a Browse button that opens Windows' folder picker. You can still type or paste a path if you prefer.
 
+### Fixed
+- **No more blank page when you press Back in a new tab.** A tab opened with a middle-click (or any new tab) let you go Back to an empty page. That page came from the spare page view that makes new tabs open faster. It no longer leaves anything in the tab's history.
+
 ## 0.9.8 - 2026-12-19
 
 ### New
