@@ -1,0 +1,27 @@
+name: Stuck service worker test
+# Run by hand: reproduces the WebView2 bug where a service worker stays
+# "starting" when a request filter is installed (WebView2Feedback #5764),
+# and checks that stopping it through the DevTools protocol frees the page.
+on:
+  workflow_dispatch:
+jobs:
+  swstuck:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        shell: pwsh
+        run: |
+          cargo build --release --example swstuck
+          $exe = "target\release\examples\swstuck.exe"
+          $d = "$env:RUNNER_TEMP\swstuck"
+          (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue).pv
+          for ($i = 0; $i -le 8; $i++) {
+            "--- run $i ---"
+            $p = Start-Process $exe -ArgumentList $d -PassThru -NoNewWindow -RedirectStandardOutput "run$i.txt"
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); "timed out" }
+            Get-Content "run$i.txt"
+            Start-Sleep 3
+          }

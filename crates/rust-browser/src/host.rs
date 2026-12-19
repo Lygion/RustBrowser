@@ -280,3 +280,90 @@ pub fn on_audio_changed(wv: &WebView, f: impl Fn(bool) + 'static) {
         );
     }
 }
+
+/// Unsticks a service worker that never starts.
+///
+/// A WebView2 bug: with a request filter installed (the ad blocker's), a
+/// site's service worker can get stuck "starting" (Gmail's does). Every
+/// request it should answer then waits forever: icons and pictures never
+/// arrive and the page never finishes loading. Microsoft's issue tracker
+/// (WebView2Feedback #5764) found that stopping the stuck worker through the
+/// DevTools protocol frees it: it starts again normally on the next request.
+///
+/// `start` asks the engine for the state of the site's workers; `finish`,
+/// a moment later, stops the ones still starting and stops listening.
+pub struct SwWatch {
+    states: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, String>>>,
+    token: i64,
+}
+
+impl SwWatch {
+    pub fn start(wv: &WebView) -> Option<SwWatch> {
+        use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, DevToolsProtocolEventReceivedEventHandler, take_pwstr};
+        use windows::core::{HSTRING, PWSTR};
+        use wry::WebViewExtWindows;
+        let core = wv.webview();
+        let states: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, String>>> = Default::default();
+        let mut token = 0i64;
+        unsafe {
+            let recv = core.GetDevToolsProtocolEventReceiver(&HSTRING::from("ServiceWorker.workerVersionUpdated")).ok()?;
+            let st = states.clone();
+            recv.add_DevToolsProtocolEventReceived(
+                &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut p = PWSTR::null();
+                    args.ParameterObjectAsJson(&mut p)?;
+                    let v: serde_json::Value = serde_json::from_str(&take_pwstr(p)).unwrap_or_default();
+                    for ver in v["versions"].as_array().into_iter().flatten() {
+                        if let (Some(id), Some(s)) = (ver["versionId"].as_str(), ver["runningStatus"].as_str()) {
+                            st.borrow_mut().insert(id.to_string(), s.to_string());
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )
+            .ok()?;
+            core.CallDevToolsProtocolMethod(
+                &HSTRING::from("ServiceWorker.enable"),
+                &HSTRING::from("{}"),
+                &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+            )
+            .ok()?;
+        }
+        Some(SwWatch { states, token })
+    }
+
+    /// Stop the workers still starting; returns how many.
+    pub fn finish(self, wv: &WebView) -> usize {
+        use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+        use windows::core::HSTRING;
+        use wry::WebViewExtWindows;
+        let core = wv.webview();
+        let stuck: Vec<String> = self
+            .states
+            .borrow()
+            .iter()
+            .filter(|(_, s)| s.as_str() == "starting")
+            .map(|(id, _)| id.clone())
+            .collect();
+        unsafe {
+            for id in &stuck {
+                let _ = core.CallDevToolsProtocolMethod(
+                    &HSTRING::from("ServiceWorker.stopWorker"),
+                    &HSTRING::from(serde_json::json!({ "versionId": id }).to_string()),
+                    &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+                );
+            }
+            let _ = core.CallDevToolsProtocolMethod(
+                &HSTRING::from("ServiceWorker.disable"),
+                &HSTRING::from("{}"),
+                &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+            );
+            if let Ok(recv) = core.GetDevToolsProtocolEventReceiver(&HSTRING::from("ServiceWorker.workerVersionUpdated")) {
+                let _ = recv.remove_DevToolsProtocolEventReceived(self.token);
+            }
+        }
+        stuck.len()
+    }
+}

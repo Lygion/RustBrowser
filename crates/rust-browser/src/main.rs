@@ -180,6 +180,11 @@ pub enum Ev {
     Menu(String, String),
     /// The Bitwarden pop-up opened a link: show it in a tab.
     PopupLink(String),
+    /// A page still loading this long after it started: check for a stuck
+    /// service worker (tab, load number).
+    LoadWatch(TabId, u64),
+    /// Stop the service workers of this tab that are still stuck starting.
+    SwCheck(TabId),
     /// The phishing and malware site lists for the link check.
     GuardList(browser_core::linkguard::Blocklist),
     /// Rust Browser was started again (a link from another app, the taskbar
@@ -291,6 +296,10 @@ struct App {
     first_load: std::collections::HashSet<TabId>,
     /// Tabs woken from sleep whose song or video should jump back to where it was.
     resume_media: HashMap<TabId, f64>,
+    /// Pages loading now (tab -> load number), to catch ones that hang.
+    load_watch: HashMap<TabId, u64>,
+    load_gen: u64,
+    sw_watch: HashMap<TabId, host::SwWatch>,
     /// The window's normal (not maximized) spot and size, saved on close.
     placement: Option<browser_core::placement::Placement>,
     placement_dirty: bool,
@@ -1529,6 +1538,9 @@ impl App {
                 let _ = v.evaluate_script(shield::COLLECT_JS);
             }
         }
+        if !p.loaded {
+            self.watch_load(id);
+        }
         log(&format!("tab {id}: opened {shown} loaded ahead of time"));
         self.dirty = true;
         self.render();
@@ -1690,6 +1702,43 @@ impl App {
         }
         w.set_focus();
         self.render();
+    }
+
+    /// Check on this page in a while: if it still hasn't finished, a stuck
+    /// service worker may be holding its requests.
+    fn watch_load(&mut self, id: TabId) {
+        self.load_gen += 1;
+        let generation = self.load_gen;
+        self.load_watch.insert(id, generation);
+        let p = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(8));
+            let _ = p.send_event(Ev::LoadWatch(id, generation));
+        });
+    }
+
+    fn on_load_watch(&mut self, id: TabId, generation: u64) {
+        if self.load_watch.get(&id) != Some(&generation) || self.sw_watch.contains_key(&id) {
+            return;
+        }
+        let Some(v) = self.views.get(&id) else { return };
+        if let Some(w) = host::SwWatch::start(v) {
+            self.sw_watch.insert(id, w);
+            let p = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1500));
+                let _ = p.send_event(Ev::SwCheck(id));
+            });
+        }
+    }
+
+    fn on_sw_check(&mut self, id: TabId) {
+        let Some(w) = self.sw_watch.remove(&id) else { return };
+        let Some(v) = self.views.get(&id) else { return };
+        let n = w.finish(v);
+        if n > 0 {
+            log(&format!("tab {id}: page still loading; restarted {n} stuck service worker(s)"));
+        }
     }
 
     /// Load (and, once a day, download) the phishing and malware lists.
@@ -2540,6 +2589,10 @@ impl App {
                 }
                 if started && url.starts_with("http") {
                     self.guard_pages.remove(&id);
+                    self.watch_load(id);
+                }
+                if !started {
+                    self.load_watch.remove(&id);
                 }
                 if !started
                     && url.starts_with("http")
@@ -3189,6 +3242,9 @@ fn main() -> wry::Result<()> {
         bg_last: None,
         first_load: Default::default(),
         resume_media: HashMap::new(),
+        load_watch: HashMap::new(),
+        load_gen: 0,
+        sw_watch: HashMap::new(),
         placement,
         placement_dirty: false,
         blocked_flush_pending: false,
@@ -3348,6 +3404,8 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::FlushBlocked) => app.flush_blocked(),
             Event::UserEvent(Ev::MakeSpare) => app.make_spare(),
             Event::UserEvent(Ev::OpenUrls(urls)) => app.open_urls(urls),
+            Event::UserEvent(Ev::LoadWatch(id, g)) => app.on_load_watch(id, g),
+            Event::UserEvent(Ev::SwCheck(id)) => app.on_sw_check(id),
             Event::UserEvent(Ev::GuardList(list)) => {
                 log(&format!("link check: {} known bad sites", list.len()));
                 app.shield.borrow_mut().guard = list;
