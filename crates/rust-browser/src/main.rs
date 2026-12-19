@@ -47,6 +47,8 @@ const BM_BAR_H: f64 = 30.0;
 const TICK: Duration = Duration::from_secs(20);
 /// How long an unused spare webview is kept.
 const SPARE_IDLE: Duration = Duration::from_secs(60);
+/// How often updates are looked for while the browser runs.
+const UPDATE_EVERY: Duration = Duration::from_secs(3600);
 const ZOOM_STEPS: [f64; 13] = [
     0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
 ];
@@ -177,6 +179,8 @@ pub enum PageEv {
     /// #links, back/forward within a page). `true` = the page changed it
     /// itself, with no page load.
     Url(String, bool),
+    /// The page started (true) or stopped playing sound.
+    Audio(bool),
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -270,6 +274,8 @@ struct App {
     prerender_gen: u64,
     /// When the spare webview was made (it's dropped if it sits unused).
     spare_since: Instant,
+    /// When updates were last looked for.
+    last_update_check: Instant,
     /// Recent downloads, newest first.
     downloads: Vec<Download>,
     /// Download settings, shared with every tab's download hook.
@@ -897,7 +903,7 @@ impl App {
 
     fn tab_menu(&mut self, id: TabId, x: f64) {
         let Some(t) = self.tabs.get(id) else { return };
-        let (pinned, island) = (t.pinned, t.island);
+        let (pinned, island, muted) = (t.pinned, t.island, t.muted);
         let mut items = vec![json!({ "icon": "+", "label": "Add tab to new tab island", "action": "island_new" })];
         for i in self.tabs.islands() {
             if Some(i.id) != island {
@@ -910,6 +916,7 @@ impl App {
         items.push(json!({ "type": "sep" }));
         items.push(json!({ "icon": "\u{1F4CC}", "label": if pinned { "Unpin tab" } else { "Pin tab" }, "action": "pin" }));
         items.push(json!({ "icon": "\u{29C9}", "label": "Duplicate tab", "action": "duplicate" }));
+        items.push(json!({ "icon": if muted { "\u{1F50A}" } else { "\u{1F507}" }, "label": if muted { "Unmute tab" } else { "Mute tab" }, "action": "mute" }));
         items.push(json!({ "icon": "\u{00D7}", "label": "Close tab", "action": "close_tab", "danger": true }));
         self.open_menu(json!({ "kind": "tab", "tab": id, "items": items }), x);
     }
@@ -1034,6 +1041,7 @@ impl App {
                     }
                     "island_remove" => self.tabs.remove_from_island(tab),
                     "pin" => self.tabs.toggle_pin(tab),
+                    "mute" => self.toggle_mute(tab),
                     "duplicate" => {
                         if let Some(url) = self.tabs.get(tab).map(|t| t.url.clone()) {
                             let id = self.tabs.open(&url, false, now_ms());
@@ -1179,6 +1187,9 @@ impl App {
         if (zoom - 1.0).abs() > 0.001 {
             let _ = v.zoom(zoom);
         }
+        if self.tabs.get(id).is_some_and(|t| t.muted) {
+            host::set_muted(&v, true);
+        }
         self.views.insert(id, v);
         if let Some(t) = self.tabs.get_mut(id) {
             t.unloaded = false;
@@ -1275,6 +1286,10 @@ impl App {
         let (p, s) = (self.proxy.clone(), slot.clone());
         host::on_shortcut(&v, move |c| {
             let _ = p.send_event(Ev::Page(s.get(), PageEv::Shortcut(c)));
+        });
+        let (p, s) = (self.proxy.clone(), slot.clone());
+        host::on_audio_changed(&v, move |playing| {
+            let _ = p.send_event(Ev::Page(s.get(), PageEv::Audio(playing)));
         });
         let (p, s) = (self.proxy.clone(), slot);
         host::on_url_changed(&v, move |u, same_doc| {
@@ -1493,6 +1508,7 @@ impl App {
         if let Some(t) = self.tabs.get_mut(id) {
             t.unloaded = true;
             t.loading = false;
+            t.audible = false;
         }
     }
 
@@ -1587,6 +1603,17 @@ impl App {
             w.set_minimized(false);
         }
         w.set_focus();
+        self.render();
+    }
+
+    /// The speaker on a tab (or its menu): mute or unmute it.
+    fn toggle_mute(&mut self, id: TabId) {
+        let Some(t) = self.tabs.get_mut(id) else { return };
+        t.muted = !t.muted;
+        let muted = t.muted;
+        if let Some(v) = self.views.get(&id) {
+            host::set_muted(v, muted);
+        }
         self.render();
     }
 
@@ -1937,7 +1964,8 @@ impl App {
             .iter()
             .map(|t| {
                 json!({ "id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned,
-                        "unloaded": t.unloaded, "loading": t.loading, "island": t.island })
+                        "unloaded": t.unloaded, "loading": t.loading, "island": t.island,
+                        "audible": t.audible, "muted": t.muted })
             })
             .collect();
         let state = json!({
@@ -2041,6 +2069,11 @@ impl App {
             "close" => {
                 if let Some(id) = id {
                     self.close_tab(id)
+                }
+            }
+            "mute" => {
+                if let Some(id) = id {
+                    self.toggle_mute(id)
                 }
             }
             "pin" => {
@@ -2291,6 +2324,14 @@ impl App {
                     _ => {}
                 }
             }
+            PageEv::Audio(playing) => {
+                if let Some(t) = self.tabs.get_mut(id)
+                    && t.audible != playing
+                {
+                    t.audible = playing;
+                    self.render();
+                }
+            }
             PageEv::Title(title) => {
                 let t = self.tabs.get_mut(id).unwrap();
                 if t.url == NEWTAB_URL {
@@ -2424,6 +2465,7 @@ impl App {
     }
 
     fn check_updates(&mut self, manual: bool) {
+        self.last_update_check = Instant::now();
         let repo = self.update_repo();
         let p = self.proxy.clone();
         std::thread::spawn(move || {
@@ -2575,6 +2617,14 @@ impl App {
             && filters::needs_update()
         {
             self.update_filters();
+        }
+        // Look for a new version every hour while the browser is open (not
+        // while one is being installed).
+        if self.settings.check_for_updates
+            && self.last_update_check.elapsed() >= UPDATE_EVERY
+            && self.update_state != "installing"
+        {
+            self.check_updates(false);
         }
         if self.history_rev != self.sent_rev {
             self.send_predictions();
@@ -2958,6 +3008,7 @@ fn main() -> wry::Result<()> {
         prerender: None,
         prerender_gen: 0,
         spare_since: Instant::now(),
+        last_update_check: Instant::now(),
         downloads: Vec::new(),
         dl_policy: std::rc::Rc::new(std::cell::RefCell::new((
             settings_for_shield.ask_download_location,

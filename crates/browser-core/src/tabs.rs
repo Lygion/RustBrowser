@@ -20,6 +20,12 @@ pub struct Tab {
     pub loading: bool,
     #[serde(skip)]
     pub last_active_ms: u64,
+    /// The page is playing sound right now.
+    #[serde(skip)]
+    pub audible: bool,
+    /// The user muted this tab.
+    #[serde(skip)]
+    pub muted: bool,
     #[serde(default = "one")]
     pub zoom: f64,
     /// The tab island this tab belongs to.
@@ -105,6 +111,8 @@ impl TabManager {
             last_active_ms: now,
             zoom: 1.0,
             island: None,
+            audible: false,
+            muted: false,
         };
         let pos = match (after_active, self.active.and_then(|a| self.index_of(a))) {
             (true, Some(i)) => i + 1,

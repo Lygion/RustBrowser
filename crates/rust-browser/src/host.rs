@@ -256,3 +256,27 @@ pub fn title(wv: &WebView) -> String {
     }
     String::new()
 }
+
+/// Tell `f` when the page starts or stops playing sound.
+pub fn on_audio_changed(wv: &WebView, f: impl Fn(bool) + 'static) {
+    use webview2_com::IsDocumentPlayingAudioChangedEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use windows::core::Interface;
+    use wry::WebViewExtWindows;
+    let Ok(c8) = wv.webview().cast::<ICoreWebView2_8>() else { return };
+    let mut token = Default::default();
+    unsafe {
+        let _ = c8.add_IsDocumentPlayingAudioChanged(
+            &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |s, _| {
+                if let Some(c) = s.as_ref().and_then(|s| s.cast::<ICoreWebView2_8>().ok()) {
+                    let mut playing = windows_core::BOOL::default();
+                    if c.IsDocumentPlayingAudio(&mut playing).is_ok() {
+                        f(playing.as_bool());
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}

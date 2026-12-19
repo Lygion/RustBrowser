@@ -74,6 +74,12 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 .x{width:18px;height:18px;flex:0 0 18px;border:0;border-radius:5px;background:none;color:var(--mut);font-size:14px;line-height:1;padding:0;opacity:.55}
 .tab:hover .x,.tab.on .x{opacity:1}
 .x:hover{background:var(--line);color:var(--fg)}
+.snd{width:20px;height:18px;flex:0 0 20px;border:0;border-radius:5px;background:none;color:var(--fg);padding:0;display:grid;place-items:center;opacity:.85}
+.snd[hidden]{display:none}
+.snd:hover{background:var(--line);opacity:1}
+.snd.muted{color:var(--mut)}
+.tab.pin .snd{position:absolute;bottom:1px;right:1px;width:14px;height:14px;flex:none;background:var(--bg);border-radius:4px}
+.tab.pin .snd svg{width:11px;height:11px}
 #plus{flex:0 0 30px;border:0;background:none;color:var(--mut);font-size:18px;border-radius:8px}
 #plus:hover{background:var(--tab);color:var(--fg)}
 #tool{display:flex;align-items:center;gap:4px;height:42px;padding:0 8px;background:var(--bg)}
@@ -216,13 +222,16 @@ const tabEls = new Map(); // id -> element
 const plus = document.createElement("button");
 plus.id = "plus"; plus.textContent = "+"; plus.title = "New tab (Ctrl+T)";
 function tabTitle(t) { return t.url === "rustbrowser://options" ? "Options" : t.url === "rustbrowser://history" ? "History" : t.url === "rustbrowser://bookmarks" ? "Bookmarks" : t.title || (t.url === "rustbrowser://newtab" ? "New Tab" : t.url) || "New Tab"; }
+const SPEAKER_ON = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6h2.5l3.5-3v10l-3.5-3h-2.5z" fill="currentColor"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.5a6 6 0 0 1 0 9"/></svg>';
+const SPEAKER_MUTED = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6h2.5l3.5-3v10l-3.5-3h-2.5z" fill="currentColor"/><path d="M11 6l4 4M15 6l-4 4"/></svg>';
 function makeTab(t) {
   const el = document.createElement("div");
   el.dataset.id = t.id;
   el.draggable = true;
   const s = document.createElement("span"); s.className = "t";
   const x = document.createElement("button"); x.className = "x"; x.textContent = "\u00d7"; x.title = "Close (Ctrl+W)";
-  el.append(icon(t), s, x);
+  const snd = document.createElement("button"); snd.className = "snd"; snd.hidden = true;
+  el.append(icon(t), s, snd, x);
   el._iconUrl = t.url;
   return el;
 }
@@ -260,6 +269,14 @@ function renderTabs() {
     el.dataset.index = i;
     const title = tabTitle(t);
     if (el.children[1].textContent !== title) el.children[1].textContent = title;
+    // Speaker: shown while the tab plays sound, or while it's muted.
+    const snd = el.children[2], sk = t.muted ? "m" : t.audible ? "a" : "";
+    if (snd._k !== sk) {
+      snd._k = sk; snd.hidden = !sk;
+      snd.classList.toggle("muted", !!t.muted);
+      snd.innerHTML = sk === "m" ? SPEAKER_MUTED : sk === "a" ? SPEAKER_ON : "";
+      snd.title = t.muted ? "Unmute this tab" : "Mute this tab";
+    }
     if (host(el._iconUrl) !== host(t.url)) { el.replaceChild(icon(t), el.children[0]); el._iconUrl = t.url; }
     if (box.children[pos] !== el) box.insertBefore(el, box.children[pos] || null);
     pos++;
@@ -300,13 +317,14 @@ function renderTabs() {
   });
   box.addEventListener("mousedown", (e) => {
     const el = tabOf(e);
-    if (!el || e.button !== 0 || e.target.closest(".x")) return; // × closes on click, not activate
+    if (!el || e.button !== 0 || e.target.closest(".x,.snd")) return; // × closes on click, not activate
     send({ t: "activate", id: +el.dataset.id });
   });
   box.addEventListener("click", (e) => {
     if (e.target === plus) return cmd("new_tab");
     const el = tabOf(e);
     if (el && e.target.closest(".x")) { e.stopPropagation(); send({ t: "close", id: +el.dataset.id }); }
+    if (el && e.target.closest(".snd")) { e.stopPropagation(); send({ t: "mute", id: +el.dataset.id }); }
   });
   box.addEventListener("auxclick", (e) => {
     const el = tabOf(e);
