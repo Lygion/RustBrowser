@@ -3,6 +3,14 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.6 - 2026-12-19
+
+### Fixed
+- **Make default now opens Windows' Default apps page.** In 0.9.5 the button in Options opened your Documents folder instead.
+
+### Lighter
+- **Back to the memory use from before 0.9.3.** The spare page view that makes new tabs open faster used to stay open all the time, which cost about 40 MB. It now uses as little memory as Windows allows while it waits. It closes after a minute if nothing uses it, and it's made again when you move the mouse to the tabs or start typing a site. With the same three sites open, Rust Browser now uses 506 MB in total, compared with 558 MB in 0.9.5 and 515 MB in 0.9.1.
+
 ## 0.9.5 - 2026-12-19
 
 ### New
