@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
@@ -45,6 +45,8 @@ const BAR_H: f64 = 80.0;
 const BM_BAR_H: f64 = 30.0;
 /// How often the background memory check runs.
 const TICK: Duration = Duration::from_secs(20);
+/// How long an unused spare webview is kept.
+const SPARE_IDLE: Duration = Duration::from_secs(60);
 const ZOOM_STEPS: [f64; 13] = [
     0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
 ];
@@ -266,6 +268,8 @@ struct App {
     /// you type it in a new tab: (address, generation, finished loading, title).
     prerender: Option<Prerender>,
     prerender_gen: u64,
+    /// When the spare webview was made (it's dropped if it sits unused).
+    spare_since: Instant,
     /// Recent downloads, newest first.
     downloads: Vec<Download>,
     /// Download settings, shared with every tab's download hook.
@@ -1455,7 +1459,29 @@ impl App {
         if let Some(v) = self.build_tab_view(slot.clone(), bounds, (255, 255, 255, 255)) {
             log("spare webview ready");
             let _ = v.load_html(&self.preconnect_page());
+            // Hidden and empty: let the engine keep it as small as it can.
+            host::set_foreground(&v, false);
             self.spare = Some((v, slot));
+            self.spare_since = Instant::now();
+        }
+    }
+
+    /// Make the spare now if there isn't one (no delay: it's about to be used).
+    fn warm_spare(&mut self) {
+        if self.spare.is_none() && !self.spare_pending {
+            self.spare_pending = true;
+            self.make_spare();
+        }
+    }
+
+    /// A spare that sat unused for a minute is closed, so an idle browser
+    /// doesn't keep an extra engine process. It comes back when the pointer
+    /// moves to the tabs or a new tab is opened.
+    fn drop_idle_spare(&mut self) {
+        if self.spare.is_some() && self.prerender.is_none() && self.spare_since.elapsed() > SPARE_IDLE {
+            self.spare = None;
+            self.shield.borrow_mut().forget(0);
+            log("spare webview unused; closed");
         }
     }
 
@@ -2079,9 +2105,15 @@ impl App {
             "prewarm" => {
                 let host = m["host"].as_str().unwrap_or("").to_string();
                 self.prewarm.warm(&host);
+                if self.spare.is_none() {
+                    self.warm_spare();
+                }
                 self.preconnect(&host);
                 self.maybe_prerender(&host);
             }
+            // The pointer is over the tab strip: a new tab or a sleeping tab
+            // is likely next, so have a spare page view ready.
+            "warm" => self.warm_spare(),
             "feedback" => self.feedback(
                 m["kind"].as_str().unwrap_or("bug"),
                 m["title"].as_str().unwrap_or(""),
@@ -2549,6 +2581,7 @@ impl App {
         }
         self.enforce_memory_policy();
         self.suspend_idle_tabs();
+        self.drop_idle_spare();
         if self.dirty {
             self.save();
         }
@@ -2924,6 +2957,7 @@ fn main() -> wry::Result<()> {
         spare_pending: false,
         prerender: None,
         prerender_gen: 0,
+        spare_since: Instant::now(),
         downloads: Vec::new(),
         dl_policy: std::rc::Rc::new(std::cell::RefCell::new((
             settings_for_shield.ask_download_location,

@@ -270,6 +270,13 @@ function renderTabs() {
 }
 (function wireTabStrip() {
   const box = $("tabs");
+  // Pointer over the tabs: a new or sleeping tab is likely next, so the
+  // browser gets a page view ready (at most every 10 seconds).
+  let warmed = 0;
+  box.addEventListener("pointerenter", () => {
+    const now = Date.now();
+    if (now - warmed > 10000) { warmed = now; send({ t: "warm" }); }
+  });
   const tabOf = (e) => e.target.closest && e.target.closest(".tab");
   const islOf = (e) => e.target.closest && e.target.closest(".isl");
   // Island label: click opens its menu (click again to close), double-click
