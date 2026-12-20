@@ -185,6 +185,8 @@ pub enum Ev {
     LoadWatch(TabId, u64),
     /// Stop the service workers of this tab that are still stuck starting.
     SwCheck(TabId),
+    /// A tab woken early (pointer on it) wasn't opened: let it sleep again.
+    PrewakeExpired(TabId),
     /// The phishing and malware site lists for the link check.
     GuardList(browser_core::linkguard::Blocklist),
     /// Rust Browser was started again (a link from another app, the taskbar
@@ -298,6 +300,9 @@ struct App {
     resume_media: HashMap<TabId, f64>,
     /// Pages loading now (tab -> load number), to catch ones that hang.
     load_watch: HashMap<TabId, u64>,
+    /// Tabs woken early because the pointer is on them (value: it had been
+    /// unloaded, rather than only resting).
+    prewoken: HashMap<TabId, bool>,
     load_gen: u64,
     sw_watch: HashMap<TabId, host::SwWatch>,
     /// The window's normal (not maximized) spot and size, saved on close.
@@ -1643,6 +1648,8 @@ impl App {
         .into_iter()
         // Never cut off music or a video playing in the background.
         .filter(|id| !self.views.get(id).is_some_and(host::is_playing_audio))
+        // Nor a tab being woken because the pointer is on it.
+        .filter(|id| !self.prewoken.contains_key(id))
         .collect();
         for id in &ids {
             log(&format!("unloaded tab {id} to free memory"));
@@ -1662,13 +1669,15 @@ impl App {
         if self.tabs.active_id() != Some(id) {
             self.close_popup();
         }
-        if let Some(v) = self.active_view()
-            && self.tabs.active_id() != Some(id)
-        {
-            let _ = v.set_visible(false);
-            host::set_foreground(v, false);
-        }
+        let old = self.tabs.active_id().filter(|&a| a != id);
         self.tabs.activate(id, now_ms());
+        self.prewoken.remove(&id);
+        if !self.views.contains_key(&id) {
+            // Waking a sleeping tab takes a moment: show the tab as
+            // selected right away, and keep the old page on screen until the
+            // new one is there, instead of a blank area.
+            self.render();
+        }
         self.suspended.remove(&id);
         self.load_view(id);
         if let Some(v) = self.views.get(&id) {
@@ -1676,6 +1685,10 @@ impl App {
             let _ = v.set_visible(!self.palette_open);
             host::set_foreground(v, true);
             let _ = v.focus();
+        }
+        if let Some(v) = old.and_then(|o| self.views.get(&o)) {
+            let _ = v.set_visible(false);
+            host::set_foreground(v, false);
         }
         self.enforce_memory_policy();
         self.dirty = true;
@@ -1702,6 +1715,53 @@ impl App {
         }
         w.set_focus();
         self.render();
+    }
+
+    /// The pointer rests on a sleeping tab: start waking it now, so it's
+    /// (nearly) ready by the time it's clicked. If it isn't clicked within
+    /// 20 seconds it goes back to sleep.
+    fn prewake(&mut self, id: TabId) {
+        if self.tabs.active_id() == Some(id) || self.prewoken.contains_key(&id) || self.exit.is_some() {
+            return;
+        }
+        let Some(t) = self.tabs.get(id) else { return };
+        let was_unloaded = t.unloaded;
+        if was_unloaded {
+            if self.internal_html(&t.url).is_some() {
+                return; // built-in pages open instantly anyway
+            }
+            self.load_view(id);
+            if let Some(v) = self.views.get(&id) {
+                host::set_foreground(v, true);
+            }
+            log(&format!("tab {id}: waking early (pointer on it)"));
+        } else if let Some(v) = self.views.get(&id) {
+            if self.suspended.remove(&id) {
+                host::resume(v);
+            }
+            host::set_foreground(v, true);
+        } else {
+            return;
+        }
+        self.prewoken.insert(id, was_unloaded);
+        let p = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(20));
+            let _ = p.send_event(Ev::PrewakeExpired(id));
+        });
+    }
+
+    fn prewake_expired(&mut self, id: TabId) {
+        let Some(was_unloaded) = self.prewoken.remove(&id) else { return };
+        if self.tabs.active_id() == Some(id) {
+            return;
+        }
+        if was_unloaded && !self.views.get(&id).is_some_and(host::is_playing_audio) {
+            self.unload(id);
+            self.render();
+        } else if let Some(v) = self.views.get(&id) {
+            host::set_foreground(v, false);
+        }
     }
 
     /// Check on this page in a while: if it still hasn't finished, a stuck
@@ -2215,6 +2275,11 @@ impl App {
                 }
             }
             "dl_menu" => self.downloads_menu(m["x"].as_f64().unwrap_or(0.0)),
+            "tab_hover" => {
+                if let Some(id) = m["id"].as_u64() {
+                    self.prewake(id as TabId);
+                }
+            }
             "bm_more" => self.bookmarks_menu(m["from"].as_u64().unwrap_or(0) as usize, m["x"].as_f64().unwrap_or(0.0)),
             "island_toggle" => {
                 if let Some(i) = m["island"].as_u64() {
@@ -3243,6 +3308,7 @@ fn main() -> wry::Result<()> {
         first_load: Default::default(),
         resume_media: HashMap::new(),
         load_watch: HashMap::new(),
+        prewoken: HashMap::new(),
         load_gen: 0,
         sw_watch: HashMap::new(),
         placement,
@@ -3406,6 +3472,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::OpenUrls(urls)) => app.open_urls(urls),
             Event::UserEvent(Ev::LoadWatch(id, g)) => app.on_load_watch(id, g),
             Event::UserEvent(Ev::SwCheck(id)) => app.on_sw_check(id),
+            Event::UserEvent(Ev::PrewakeExpired(id)) => app.prewake_expired(id),
             Event::UserEvent(Ev::GuardList(list)) => {
                 log(&format!("link check: {} known bad sites", list.len()));
                 app.shield.borrow_mut().guard = list;

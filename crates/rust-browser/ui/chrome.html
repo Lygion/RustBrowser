@@ -298,6 +298,19 @@ function renderTabs() {
     if (now - warmed > 10000) { warmed = now; send({ t: "warm" }); }
   });
   const tabOf = (e) => e.target.closest && e.target.closest(".tab");
+  // Pointer resting on a sleeping tab: the browser starts waking it, so it
+  // is ready sooner when clicked.
+  let hoverTimer = 0, hoverId = 0;
+  box.addEventListener("pointerover", (e) => {
+    const el = tabOf(e);
+    const id = el ? +el.dataset.id : 0;
+    if (id === hoverId) return;
+    hoverId = id; clearTimeout(hoverTimer);
+    if (!id || id === S.active) return;
+    const t = (S.tabs || []).find((x) => x.id === id);
+    if (t) hoverTimer = setTimeout(() => send({ t: "tab_hover", id }), 150);
+  });
+  box.addEventListener("pointerleave", () => { hoverId = 0; clearTimeout(hoverTimer); });
   const islOf = (e) => e.target.closest && e.target.closest(".isl");
   // Island label: click opens its menu (click again to close), double-click
   // collapses or expands it. Dropping a tab on it adds the tab.

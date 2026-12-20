@@ -367,3 +367,15 @@ impl SwWatch {
         stuck.len()
     }
 }
+
+/// Wake a suspended webview now (it would otherwise wake only when shown).
+pub fn resume(wv: &WebView) {
+    unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+        use windows::core::Interface;
+        use wry::WebViewExtWindows;
+        if let Ok(c3) = wv.webview().cast::<ICoreWebView2_3>() {
+            let _ = c3.Resume();
+        }
+    }
+}

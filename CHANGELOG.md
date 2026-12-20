@@ -3,6 +3,13 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.11 - 2026-12-20
+
+### Faster
+- **Sleeping tabs wake up sooner, without a blank screen.** Clicking a tab that was asleep to save memory used to clear the page area and freeze the tab bar while the browser started up a page view for it, which can take up to a second, and only then load the page. Now:
+  - Resting the mouse on a sleeping tab starts waking it in the background, so it's mostly ready by the time you click. If you don't click it within 20 seconds, it goes back to sleep.
+  - The tab you click is highlighted straight away, and the page you were on stays on screen until the woken tab is ready to show, instead of a blank area.
+
 ## 0.9.10 - 2026-12-20
 
 ### Fixed
