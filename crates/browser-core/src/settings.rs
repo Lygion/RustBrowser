@@ -58,6 +58,9 @@ pub struct Settings {
     /// Check links when you point at them, and stop known phishing and
     /// malware sites.
     pub link_guard: bool,
+    /// The offer to import bookmarks from other browsers was answered (or
+    /// there was nothing to import).
+    pub import_offered: bool,
     pub ask_download_location: bool,
     /// Where downloads go when not asking ("" = the Downloads folder).
     pub download_dir: String,
@@ -87,6 +90,7 @@ impl Default for Settings {
             show_bookmarks_bar: true,
             bitwarden: true,
             link_guard: true,
+            import_offered: false,
             ask_download_location: true,
             download_dir: String::new(),
             speed_dial: vec![

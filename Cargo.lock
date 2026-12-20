@@ -141,9 +141,10 @@ dependencies = [
 
 [[package]]
 name = "browser-core"
-version = "0.9.10"
+version = "0.9.12"
 dependencies = [
  "dirs 6.0.0",
+ "lz4_flex",
  "psl",
  "serde",
  "serde_json",
@@ -1194,6 +1195,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+
+[[package]]
 name = "markup5ever"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1731,7 +1738,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rust-browser"
-version = "0.9.10"
+version = "0.9.12"
 dependencies = [
  "adblock",
  "browser-core",

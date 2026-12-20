@@ -37,9 +37,24 @@ h2{font-size:13px;color:var(--mut);font-weight:600;margin:22px 0 6px;text-transf
 .it.drag{opacity:.4}
 .it.over{box-shadow:inset 0 2px 0 var(--acc)}
 .tx input{width:100%;font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--acc);background:var(--bg);color:var(--fg)}
+.imp{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:0 0 16px}
+.imph{display:flex;align-items:center;justify-content:space-between}
+.imph .x{border:0;background:none;font-size:18px;color:var(--mut);padding:0 6px}
+.sub{color:var(--mut);font-size:13px;margin:4px 0 10px}
+.src{display:flex;align-items:center;gap:12px;padding:9px 0;border-top:1px solid var(--line)}
+.srcl{color:var(--mut);padding:8px 0}
+.src button.p{background:var(--acc);border-color:var(--acc);color:#0b0d10;font-weight:600}
+.msg{margin-top:10px;padding:9px 12px;border-radius:8px;background:color-mix(in srgb,var(--acc) 14%,transparent);font-size:13px}
 </style></head>
 <body><main>
-<header><h1>BOOKMARKS</h1><input id="q" placeholder="Search bookmarks" autocomplete="off" spellcheck="false" autofocus></header>
+<header><h1>BOOKMARKS</h1><input id="q" placeholder="Search bookmarks" autocomplete="off" spellcheck="false" autofocus><button id="impbtn">Import bookmarks…</button></header>
+<div class="imp" id="imp" hidden>
+  <div class="imph"><b>Import bookmarks</b><button class="x" id="impx" title="Close">×</button></div>
+  <p class="sub">From another browser on this PC. Bookmarks you already have aren't added twice, and nothing is removed from the other browser.</p>
+  <div id="srcs"><div class="srcl">Looking for browsers…</div></div>
+  <div class="src"><div class="tx"><b>From a bookmarks file</b><small>An HTML file exported from any browser (Safari, an older PC, …)</small></div><button id="impfile">Choose file…</button></div>
+  <div class="msg" id="impmsg" hidden></div>
+</div>
 <div class="note">Press <b>Ctrl+D</b> or click the star in the address bar to bookmark a page. Drag to reorder; the order is the bookmarks bar's.</div>
 <div class="day" id="list"></div>
 <div class="empty" id="empty" hidden></div>
@@ -99,6 +114,34 @@ window.BM = {
   },
 };
 function query() { send({ t: "bm_list", q: $("q").value }); }
+// ---- import
+function openImport() { $("imp").hidden = false; $("impmsg").hidden = true; send({ t: "bm_import_list" }); }
+$("impbtn").onclick = () => { if ($("imp").hidden) openImport(); else $("imp").hidden = true; };
+$("impx").onclick = () => { $("imp").hidden = true; };
+$("impfile").onclick = () => send({ t: "bm_import_file" });
+BM.sources = (list) => {
+  const box = $("srcs"); box.textContent = "";
+  if (!list.length) { const d = document.createElement("div"); d.className = "srcl"; d.textContent = "No other browsers with bookmarks found on this PC."; box.append(d); }
+  list.forEach((s, i) => {
+    const r = document.createElement("div"); r.className = "src";
+    const tx = document.createElement("div"); tx.className = "tx";
+    const b = document.createElement("b"); b.textContent = s.name;
+    const sm = document.createElement("small"); sm.textContent = s.count + (s.count === 1 ? " bookmark" : " bookmarks");
+    tx.append(b, sm);
+    const btn = document.createElement("button"); btn.className = "p"; btn.textContent = "Import";
+    btn.onclick = () => { btn.disabled = true; btn.textContent = "Importing…"; send({ t: "bm_import", i }); };
+    r.append(icon("", s.name), tx, btn); box.append(r);
+  });
+};
+BM.imported = (name, added, total, err) => {
+  const m = $("impmsg"); m.hidden = false;
+  m.textContent = err ? "Couldn't import from " + name + ": " + err
+    : added ? "Added " + added + " bookmark" + (added === 1 ? "" : "s") + " from " + name + "." + (total > added ? " " + (total - added) + " you already had were skipped." : "")
+    : "You already have all " + total + " bookmarks from " + name + ".";
+  for (const b of document.querySelectorAll("#srcs button")) { b.disabled = false; b.textContent = "Import"; }
+  query();
+};
+if (CFG.openImport) openImport();
 $("q").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(query, 120); });
 query();
 </script>

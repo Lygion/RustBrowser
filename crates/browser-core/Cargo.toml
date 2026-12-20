@@ -9,3 +9,4 @@ serde.workspace = true
 serde_json.workspace = true
 dirs = "6"
 psl = "2.1.281"
+lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-decode", "safe-encode"] }

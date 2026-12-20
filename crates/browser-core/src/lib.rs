@@ -9,6 +9,7 @@ pub mod crx;
 pub mod feedback;
 pub mod fleet;
 pub mod history;
+pub mod import;
 pub mod instance;
 pub mod linkguard;
 pub mod memory;

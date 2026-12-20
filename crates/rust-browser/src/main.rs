@@ -83,6 +83,12 @@ fn human_size(b: u64) -> String {
     if u == "B" { format!("{b} B") } else { format!("{v:.1} {u}") }
 }
 
+/// Other browsers on this PC that have bookmarks.
+fn detect_imports() -> Vec<browser_core::import::Source> {
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from).unwrap_or_default();
+    browser_core::import::detect(&env("LOCALAPPDATA"), &env("APPDATA"))
+}
+
 /// Put the page's song or video back at `t` seconds once the player is
 /// ready, paused (it was paused when the tab went to sleep: playing tabs
 /// are never put to sleep).
@@ -303,6 +309,10 @@ struct App {
     /// Tabs woken early because the pointer is on them (value: it had been
     /// unloaded, rather than only resting).
     prewoken: HashMap<TabId, bool>,
+    /// Other browsers' bookmarks found on this PC (for importing).
+    import_sources: Vec<browser_core::import::Source>,
+    /// Open the import panel when the Bookmarks page next loads.
+    bm_open_import: std::cell::Cell<bool>,
     load_gen: u64,
     sw_watch: HashMap<TabId, host::SwWatch>,
     /// The window's normal (not maximized) spot and size, saved on close.
@@ -412,7 +422,12 @@ impl App {
 
     fn newtab_html(&self) -> String {
         let accent = self.safe_accent();
-        let cfg = json!({ "theme": self.settings.theme, "dial": self.speed_dial() });
+        // First run: offer to bring bookmarks over from other browsers.
+        let offer: Option<Value> = (!self.settings.import_offered && !self.import_sources.is_empty()).then(|| {
+            let names: Vec<&str> = self.import_sources.iter().map(|s| s.name.as_str()).take(3).collect();
+            json!({ "names": names, "count": self.import_sources.iter().map(|s| s.count).max().unwrap_or(0) })
+        });
+        let cfg = json!({ "theme": self.settings.theme, "dial": self.speed_dial(), "import": offer });
         // `</` can't appear inside the inline script.
         let cfg = cfg.to_string().replace("</", "<\\/");
         NEWTAB_HTML
@@ -447,7 +462,7 @@ impl App {
                 Some(OPTIONS_HTML.replace("__ACCENT__", &self.safe_accent()).replace("__CONFIG__", &cfg))
             }
             BOOKMARKS_URL => {
-                let cfg = json!({ "theme": self.settings.theme });
+                let cfg = json!({ "theme": self.settings.theme, "openImport": self.bm_open_import.replace(false) });
                 Some(BOOKMARKS_HTML.replace("__ACCENT__", &self.safe_accent()).replace("__CONFIG__", &cfg.to_string()))
             }
             HISTORY_URL => {
@@ -488,6 +503,46 @@ impl App {
         if let Some(v) = self.views.get(&id) {
             let s = Value::Array(rows).to_string().replace("</", "<\\/");
             let _ = v.evaluate_script(&format!("window.BM && BM.show({s})"));
+        }
+    }
+
+    /// Open the Bookmarks page with the import panel showing.
+    fn open_import(&mut self) {
+        if let Some(t) = self.tabs.tabs().iter().find(|t| t.url == BOOKMARKS_URL).map(|t| t.id) {
+            self.activate(t);
+            if let Some(v) = self.views.get(&t) {
+                let _ = v.evaluate_script("typeof openImport==='function'&&openImport()");
+            }
+        } else {
+            self.bm_open_import.set(true);
+            self.open_internal(BOOKMARKS_URL);
+        }
+    }
+
+    /// Add another browser's bookmarks (skipping ones already here) and
+    /// tell the Bookmarks page how it went.
+    fn import_bookmarks(&mut self, page: TabId, src: &browser_core::import::Source) {
+        let (added, total, err) = match browser_core::import::read(src) {
+            Ok(list) => {
+                let before = self.bookmarks.items().len();
+                let now = now_ms();
+                for (url, title) in &list {
+                    self.bookmarks.add(url, title, now);
+                }
+                (self.bookmarks.items().len() - before, list.len(), String::new())
+            }
+            Err(e) => (0, 0, e),
+        };
+        log(&format!("imported {added} of {total} bookmarks from {}", src.name));
+        if added > 0 {
+            self.bookmarks_changed();
+        }
+        if err.is_empty() {
+            self.settings.import_offered = true;
+            let _ = self.settings.save(&self.paths.settings);
+        }
+        if let Some(v) = self.views.get(&page) {
+            let _ = v.evaluate_script(&format!("window.BM && BM.imported({},{added},{total},{})", json!(src.name), json!(err)));
         }
     }
 
@@ -2517,9 +2572,41 @@ impl App {
                     Some("go") if own_page && self.tabs.get(id).is_some_and(|t| t.url == NEWTAB_URL) => {
                         self.navigate(id, m["q"].as_str().unwrap_or(""))
                     }
+                    // The new-tab page's offer to import bookmarks.
+                    Some(k @ ("nt_import" | "nt_import_no")) if own_page && self.tabs.get(id).is_some_and(|t| t.url == NEWTAB_URL) => {
+                        if k == "nt_import" {
+                            self.open_import();
+                        } else {
+                            self.settings.import_offered = true;
+                            let _ = self.settings.save(&self.paths.settings);
+                        }
+                    }
                     // The Bookmarks page.
                     Some(kind) if own_page && self.tabs.get(id).is_some_and(|t| t.url == BOOKMARKS_URL) => match kind {
                         "bm_list" => self.send_bookmarks(id, m["q"].as_str().unwrap_or("")),
+                        "bm_import_list" => {
+                            self.import_sources = detect_imports();
+                            let list: Vec<Value> = self.import_sources.iter().map(|s| json!({ "name": s.name, "count": s.count })).collect();
+                            if let Some(v) = self.views.get(&id) {
+                                let _ = v.evaluate_script(&format!("window.BM && BM.sources({})", Value::Array(list)));
+                            }
+                        }
+                        "bm_import" => {
+                            if let Some(src) = m["i"].as_u64().and_then(|i| self.import_sources.get(i as usize)).cloned() {
+                                self.import_bookmarks(id, &src);
+                            }
+                        }
+                        "bm_import_file" => {
+                            let owner = {
+                                use tao::platform::windows::WindowExtWindows;
+                                self.host.window.hwnd()
+                            };
+                            if let Some(path) = downloads::open_dialog(owner, "Import bookmarks", "Bookmarks file (*.html)\0*.html;*.htm\0All files\0*.*") {
+                                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                                let src = browser_core::import::Source { name, kind: browser_core::import::Kind::Html, path, count: 0 };
+                                self.import_bookmarks(id, &src);
+                            }
+                        }
                         "bm_remove" => {
                             if self.bookmarks.remove(m["id"].as_u64().unwrap_or(0)) {
                                 self.bookmarks_changed();
@@ -3309,6 +3396,8 @@ fn main() -> wry::Result<()> {
         resume_media: HashMap::new(),
         load_watch: HashMap::new(),
         prewoken: HashMap::new(),
+        import_sources: Vec::new(),
+        bm_open_import: std::cell::Cell::new(false),
         load_gen: 0,
         sw_watch: HashMap::new(),
         placement,
@@ -3380,6 +3469,15 @@ fn main() -> wry::Result<()> {
         app.update_filters();
     }
     app.load_guard_lists();
+    // Bookmarks in other browsers: offer to import them on the new-tab page
+    // (once; there's an Import button on the Bookmarks page any time).
+    if !app.settings.import_offered {
+        app.import_sources = detect_imports();
+        if app.import_sources.is_empty() {
+            app.settings.import_offered = true;
+            let _ = app.settings.save(&app.paths.settings);
+        }
+    }
 
     // Keep the default-browser registration pointing at this program.
     {

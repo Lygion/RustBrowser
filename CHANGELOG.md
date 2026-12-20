@@ -3,6 +3,15 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.12 - 2026-12-20
+
+### New
+- **Import bookmarks from other browsers.** Rust Browser can bring over your bookmarks from Chrome, Edge, Brave, Opera, Opera GX, Vivaldi and Firefox, or from a bookmarks file you exported (.html).
+  - On the Bookmarks page, click **Import bookmarks…**, then pick a browser or profile from the list, or choose an exported file.
+  - The first time you open a new tab after installing, if another browser with bookmarks is found, a small card offers to import them. Click **No thanks** and it won't ask again.
+  - Bookmarks you already have aren't added twice. Folders are flattened into your bookmarks list.
+  - Firefox bookmarks come from the backup Firefox saves each day, so very recent changes there may be missing.
+
 ## 0.9.11 - 2026-12-20
 
 ### Faster

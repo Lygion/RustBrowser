@@ -15,11 +15,16 @@ form input:focus{border-color:var(--acc)}
 .dial a small{display:block;color:var(--mut);font-size:11px;margin-top:4px}
 .hint{margin-top:28px;color:var(--mut);font-size:12px}
 kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;font:11px ui-monospace,monospace}
+.imp{display:flex;align-items:center;gap:10px;margin-top:22px;padding:12px 14px;border-radius:12px;border:1px solid var(--acc);background:color-mix(in srgb,var(--acc) 10%,var(--card));text-align:left;font-size:14px}
+.imp div{flex:1}.imp span{display:block;color:var(--mut);font-size:12px;margin-top:2px}
+.imp button{font:inherit;font-size:13px;border-radius:8px;padding:7px 12px;cursor:pointer;border:1px solid var(--acc);background:var(--acc);color:#0b0d10;font-weight:600}
+.imp button.ghost{background:none;color:var(--mut);border-color:var(--line);font-weight:400}
 </style></head>
 <body><main>
 <div class="logo">RUST BROWSER</div>
 <div class="by">By Lygion</div>
 <form id="f"><input id="q" placeholder="Search or enter address" autofocus autocomplete="off"></form>
+<div class="imp" id="imp" hidden><div><b>Bring your bookmarks over</b><span id="impfrom"></span></div><button id="impyes">Import bookmarks</button><button id="impno" class="ghost">No thanks</button></div>
 <div class="dial" id="dial"></div>
 <div class="hint"><kbd>Ctrl K</kbd> switch anything &nbsp; <kbd>Ctrl L</kbd> address &nbsp; <kbd>Ctrl Shift T</kbd> reopen tab</div>
 </main>
@@ -27,6 +32,12 @@ kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;paddi
 const CFG = __CONFIG__;
 if (CFG.theme === "light") document.documentElement.classList.add("light");
 const dial = document.getElementById("dial");
+if (CFG.import) {
+  const imp = document.getElementById("imp"); imp.hidden = false;
+  document.getElementById("impfrom").textContent = "Found bookmarks in " + CFG.import.names.join(", ") + ". Import them into Rust Browser?";
+  document.getElementById("impyes").onclick = () => { imp.hidden = true; window.ipc.postMessage('{"t":"nt_import"}'); };
+  document.getElementById("impno").onclick = () => { imp.hidden = true; window.ipc.postMessage('{"t":"nt_import_no"}'); };
+}
 for (const [title, url] of CFG.dial) {
   const a = document.createElement("a");
   a.href = url; a.textContent = title;

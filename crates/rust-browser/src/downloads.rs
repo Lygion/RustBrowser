@@ -283,3 +283,29 @@ pub fn pick_folder(owner: isize, title: &str, start: Option<&Path>) -> Option<Pa
         path.map(PathBuf::from)
     }
 }
+
+/// Windows' Open window for one file of the given type. None if cancelled.
+pub fn open_dialog(owner: isize, title: &str, filter: &str) -> Option<PathBuf> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Controls::Dialogs::*;
+    use windows::core::{PCWSTR, PWSTR};
+    let mut buf = vec![0u16; 32_768];
+    let filter: Vec<u16> = filter.encode_utf16().chain([0, 0]).collect();
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: HWND(owner as *mut _),
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        nFilterIndex: 1,
+        lpstrFile: PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    if !unsafe { GetOpenFileNameW(&mut ofn) }.as_bool() {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
+}
