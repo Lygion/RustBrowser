@@ -20,6 +20,7 @@ mod filters;
 mod downloads;
 mod host;
 mod passwords;
+mod perms;
 mod shield;
 mod updater;
 
@@ -153,6 +154,12 @@ pub enum Ev {
     Tick,
     /// Bytes currently used by the site cache (measured off the main thread).
     CacheUsage(u64),
+    /// Saved site permissions, for the site panel (site, x) or Options (None).
+    PermList(Vec<perms::Saved>, Option<(String, f64)>),
+    /// Forget saved permissions (site or "" for all, kind or "" for all).
+    PermReset(Vec<perms::Saved>, String, String),
+    /// Saved permissions changed: refresh the Options list.
+    PermRefresh,
     /// Freshly compiled ad/tracker filters (serialized engine).
     FiltersUpdated(Vec<u8>),
     /// Shield blocked a request in this tab.
@@ -222,6 +229,8 @@ pub enum PageEv {
     Url(String, bool),
     /// The page started (true) or stopped playing sound.
     Audio(bool),
+    /// The page asks for a permission (camera, microphone...).
+    Perm(perms::Request),
     /// Opening a known phishing or malware site was stopped.
     Dangerous(String),
 }
@@ -315,6 +324,12 @@ struct App {
     import_sources: Vec<browser_core::import::Source>,
     /// Open the import panel when the Bookmarks page next loads.
     bm_open_import: std::cell::Cell<bool>,
+    /// The permission prompt on screen: tab, site, held requests, kinds.
+    perm_prompt: Option<(TabId, String, Vec<u64>, Vec<&'static str>)>,
+    /// Requests waiting for that prompt to be answered.
+    perm_queue: Vec<(TabId, perms::Request)>,
+    /// The site the site panel is about.
+    site_origin: Option<String>,
     load_gen: u64,
     sw_watch: HashMap<TabId, host::SwWatch>,
     /// The window's normal (not maximized) spot and size, saved on close.
@@ -838,7 +853,156 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------ site permissions
+
+    fn on_perm_request(&mut self, id: TabId, req: perms::Request) {
+        // Only the tab you're looking at may ask; others are blocked this once.
+        if self.tabs.active_id() != Some(id) {
+            perms::answer(req.key, None);
+            return;
+        }
+        if let Some(p) = self.perm_prompt.as_mut() {
+            if p.0 == id && p.1 == req.origin {
+                p.2.push(req.key);
+                if !p.3.contains(&req.kind) {
+                    p.3.push(req.kind);
+                }
+                self.show_perm_prompt();
+            } else {
+                self.perm_queue.push((id, req));
+            }
+            return;
+        }
+        self.perm_prompt = Some((id, req.origin, vec![req.key], vec![req.kind]));
+        self.show_perm_prompt();
+    }
+
+    /// After an answer: the next waiting request from the tab on screen.
+    fn next_perm(&mut self) {
+        while !self.perm_queue.is_empty() {
+            let (id, req) = self.perm_queue.remove(0);
+            if self.tabs.active_id() == Some(id) {
+                self.on_perm_request(id, req);
+                // Merge the rest from the same site into this prompt.
+                let mut i = 0;
+                while i < self.perm_queue.len() {
+                    let same = self.perm_prompt.as_ref().is_some_and(|p| p.0 == self.perm_queue[i].0 && p.1 == self.perm_queue[i].1.origin);
+                    if same {
+                        let (id, r) = self.perm_queue.remove(i);
+                        self.on_perm_request(id, r);
+                    } else {
+                        i += 1;
+                    }
+                }
+                return;
+            }
+            perms::answer(req.key, None);
+        }
+    }
+
+    fn show_perm_prompt(&mut self) {
+        let Some(p) = self.perm_prompt.take() else { return };
+        let site = p.1.split_once("://").map(|x| x.1).unwrap_or(&p.1).to_string();
+        let wants: Vec<Value> = p.3.iter().map(|k| {
+            let (_, label, icon) = perms::KINDS.iter().find(|x| x.0 == *k).copied().unwrap_or(("", "Something else", ""));
+            json!({ "icon": icon, "label": format!("Use your {}", label.to_lowercase()) })
+        }).collect();
+        let items = vec![
+            json!({ "type": "text", "title": format!("{site} wants to") }),
+            json!({ "type": "list", "items": wants }),
+            json!({ "type": "buttons", "items": [
+                { "label": "Block", "action": "perm_block" },
+                { "label": "Allow", "action": "perm_allow", "primary": true },
+            ] }),
+        ];
+        let y = if self.fullscreen { 0.0 } else { self.bar_h() };
+        self.open_menu(json!({ "kind": "perm", "items": items, "y": y }), 84.0);
+        self.perm_prompt = Some(p);
+    }
+
+    /// Read the saved decisions, for the site panel or the Options page.
+    fn list_perms(&self, site: Option<(String, f64)>) {
+        let p = self.proxy.clone();
+        perms::list(&self.chrome, move |l| {
+            let _ = p.send_event(Ev::PermList(l, site));
+        });
+    }
+
+    fn on_perm_list(&mut self, list: Vec<perms::Saved>, site: Option<(String, f64)>) {
+        let Some((origin, x)) = site else {
+            let rows: Vec<Value> = list.iter().map(|(o, k, s)| json!({ "origin": o, "kind": k, "label": perms::label(k), "state": s })).collect();
+            let js = format!("window.OPT && OPT.perms && OPT.perms({})", Value::from(rows));
+            for t in self.tabs.tabs() {
+                if t.url == OPTIONS_URL
+                    && let Some(v) = self.views.get(&t.id)
+                {
+                    let _ = v.evaluate_script(&js);
+                }
+            }
+            return;
+        };
+        let state = |k: &str| list.iter().find(|(o, kk, _)| *o == origin && *kk == k).map(|x| x.2).unwrap_or("ask");
+        let site = origin.split_once("://").map(|x| x.1).unwrap_or(&origin).to_string();
+        let mut items = vec![
+            json!({ "type": "text", "title": site, "body": if origin.starts_with("https") { "Connection is secure" } else { "Connection is not secure" } }),
+            json!({ "type": "sep" }),
+        ];
+        for (i, (k, label, icon)) in perms::KINDS.iter().enumerate() {
+            let v = state(k);
+            if i < perms::MAIN || v != "ask" {
+                items.push(json!({ "type": "perm", "kind": k, "label": label, "icon": icon, "value": v, "action": "perm_set" }));
+            }
+        }
+        items.push(json!({ "type": "text", "body": "Changes apply the next time the site asks. Reload the page if it already asked." }));
+        items.push(json!({ "type": "sep" }));
+        items.push(json!({ "icon": "\u{21BA}", "label": "Reset permissions for this site", "action": "perm_reset_site" }));
+        items.push(json!({ "icon": "\u{2699}", "label": "All site permissions", "action": "perm_all" }));
+        let y = self.bar_h() - 2.0;
+        self.open_menu(json!({ "kind": "site", "items": items, "y": y }), x);
+        self.site_origin = Some(origin);
+    }
+
+    /// Forget saved decisions: one kind or all ("") for a site, or every
+    /// site (origin ""). The Options list is refreshed after.
+    fn reset_perms(&mut self, origin: &str, kind: &str) {
+        let p = self.proxy.clone();
+        let (origin, kind) = (origin.to_string(), kind.to_string());
+        perms::list(&self.chrome, move |l| {
+            let _ = p.send_event(Ev::PermReset(l, origin, kind));
+        });
+    }
+
+    fn on_perm_reset(&mut self, list: Vec<perms::Saved>, origin: String, kind: String) {
+        let todo: Vec<_> = list
+            .into_iter()
+            .filter(|(o, k, _)| (origin.is_empty() || *o == origin) && (kind.is_empty() || *k == kind))
+            .collect();
+        // Refresh the Options list once the last one is done.
+        let left = std::rc::Rc::new(std::cell::Cell::new(todo.len()));
+        if todo.is_empty() {
+            self.list_perms(None);
+        }
+        for (o, k, _) in todo {
+            let (left, p) = (left.clone(), self.proxy.clone());
+            perms::set(&self.chrome, &o, k, "ask", move || {
+                left.set(left.get() - 1);
+                if left.get() == 0 {
+                    let _ = p.send_event(Ev::PermRefresh);
+                }
+            });
+        }
+    }
+
     fn close_popup(&mut self) {
+        // A permission prompt closed without an answer: block this once.
+        if let Some((_, _, keys, _)) = self.perm_prompt.take() {
+            for k in keys {
+                perms::answer(k, None);
+            }
+            for (_, q) in self.perm_queue.drain(..) {
+                perms::answer(q.key, None);
+            }
+        }
         let had_menu = self.menu.take().is_some();
         if self.bw_popup.take().is_some() || had_menu {
             if let Some(a) = self.active_view() {
@@ -1103,6 +1267,28 @@ impl App {
                 }
             }
             "bm_all" => self.open_internal(BOOKMARKS_URL),
+            "perm_allow" | "perm_block" => {
+                if let Some((_, _, keys, _)) = self.perm_prompt.take() {
+                    for k in keys {
+                        perms::answer(k, Some(a == "perm_allow"));
+                    }
+                }
+                self.close_popup();
+                self.next_perm();
+                return;
+            }
+            "perm_set" => {
+                if let (Some(origin), Some(kind), Some(v)) = (self.site_origin.clone(), m["kind"].as_str(), m["v"].as_str()) {
+                    perms::set(&self.chrome, &origin, kind, v, || {});
+                }
+                return;
+            }
+            "perm_reset_site" => {
+                if let Some(origin) = self.site_origin.clone() {
+                    self.reset_perms(&origin, "");
+                }
+            }
+            "perm_all" => self.open_internal(OPTIONS_URL),
             "dl_folder" => {
                 let dir = downloads::folder(&self.settings.download_dir).unwrap_or_else(downloads::default_folder);
                 let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
@@ -1445,6 +1631,10 @@ impl App {
         let (p, s) = (self.proxy.clone(), slot.clone());
         host::on_shortcut(&v, move |c| {
             let _ = p.send_event(Ev::Page(s.get(), PageEv::Shortcut(c)));
+        });
+        let (p, s) = (self.proxy.clone(), slot.clone());
+        perms::hook(&v, move |req| {
+            let _ = p.send_event(Ev::Page(s.get(), PageEv::Perm(req)));
         });
         let (p, s) = (self.proxy.clone(), slot.clone());
         host::on_audio_changed(&v, move |playing| {
@@ -2271,7 +2461,7 @@ impl App {
             .map(|t| {
                 json!({ "id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned,
                         "unloaded": t.unloaded, "loading": t.loading, "island": t.island,
-                        "audible": t.audible, "muted": t.muted })
+                        "audible": t.audible, "muted": t.muted, "capture": t.capture })
             })
             .collect();
         let state = json!({
@@ -2338,6 +2528,12 @@ impl App {
             }
             "cmd" => self.run(m["c"].as_str().unwrap_or("")),
             "pop_close" => self.close_popup(),
+            "site_menu" => {
+                let url = self.tabs.active().map(|t| t.url.clone()).unwrap_or_default();
+                if let Some(origin) = perms::origin_of(&url) {
+                    self.list_perms(Some((origin, m["x"].as_f64().unwrap_or(0.0))));
+                }
+            }
             "tab_menu" => {
                 if let Some(id) = id {
                     self.tab_menu(id, m["x"].as_f64().unwrap_or(0.0));
@@ -2523,7 +2719,19 @@ impl App {
                             self.run(c);
                         }
                     }
-                    Some("pop_close") => self.close_popup(),
+                    // A click in the page closes a menu, but a permission
+                    // prompt waits for an answer.
+                    Some("pop_close") if self.perm_prompt.is_none() => self.close_popup(),
+                    // Camera / microphone in use (1 camera, 2 microphone).
+                    Some("capture") => {
+                        let c = (m["c"].as_u64().unwrap_or(0) & 3) as u8;
+                        if let Some(t) = self.tabs.get_mut(id)
+                            && t.capture != c
+                        {
+                            t.capture = c;
+                            self.render();
+                        }
+                    }
                     // The next new tab from this page should open in the background.
                     Some("bg_link") => self.bg_click = Some((id, std::time::Instant::now())),
                     // Where the page's song or video is.
@@ -2681,6 +2889,11 @@ impl App {
                                 let _ = p.send_event(Ev::CacheUsage(browser_core::cache::dir_size(&dir)));
                             });
                         }
+                        "perm_list" => self.list_perms(None),
+                        "perm_reset" => {
+                            let (origin, kind) = (m["origin"].as_str().unwrap_or(""), m["kind"].as_str().unwrap_or(""));
+                            self.reset_perms(origin, kind);
+                        }
                         "opt_cmd" => {
                             let c = m["c"].as_str().unwrap_or("").to_string();
                             if matches!(
@@ -2718,6 +2931,7 @@ impl App {
             PageEv::Downloading => {
                 self.first_load.remove(&id);
             }
+            PageEv::Perm(req) => self.on_perm_request(id, req),
             PageEv::Audio(playing) => {
                 if let Some(t) = self.tabs.get_mut(id)
                     && t.audible != playing
@@ -2757,6 +2971,9 @@ impl App {
                 }
                 if !started && !is_blank(&url) {
                     self.first_load.remove(&id);
+                }
+                if started && let Some(t) = self.tabs.get_mut(id) {
+                    t.capture = 0;
                 }
                 if started && url.starts_with("http") {
                     self.guard_pages.remove(&id);
@@ -3417,6 +3634,9 @@ fn main() -> wry::Result<()> {
         prewoken: HashMap::new(),
         import_sources: Vec::new(),
         bm_open_import: std::cell::Cell::new(false),
+        perm_prompt: None,
+        perm_queue: Vec::new(),
+        site_origin: None,
         load_gen: 0,
         sw_watch: HashMap::new(),
         placement,
@@ -3560,6 +3780,9 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::Download(e)) => app.on_download(e),
             Event::UserEvent(Ev::Tick) => app.on_tick(),
             Event::UserEvent(Ev::CacheUsage(b)) => app.on_cache_usage(b),
+            Event::UserEvent(Ev::PermList(list, site)) => app.on_perm_list(list, site),
+            Event::UserEvent(Ev::PermReset(list, o, k)) => app.on_perm_reset(list, o, k),
+            Event::UserEvent(Ev::PermRefresh) => app.list_perms(None),
             Event::UserEvent(Ev::Blocked(t)) => app.on_blocked(t),
             Event::UserEvent(Ev::Show) => app.host.window.set_visible(true),
             Event::UserEvent(Ev::UpdateChecked { result, manual }) => {

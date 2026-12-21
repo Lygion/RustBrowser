@@ -27,6 +27,23 @@ input:focus{border-color:var(--isl)}
 .it .dot{width:10px;height:10px;border-radius:3px;flex:none}
 .it.on .l{font-weight:600}
 .it.danger:hover{color:#ef6a5f}
+.tx{padding:4px 14px 6px}.tx b{display:block;font-size:14px;word-break:break-all}.tx span{display:block;color:var(--mut);font-size:12px;margin-top:2px;white-space:normal}
+.ls{padding:2px 14px 8px}.ls div{display:flex;gap:10px;align-items:center;padding:4px 0}
+.bt{display:flex;gap:8px;justify-content:flex-end;padding:6px 12px 4px}
+.bt button{font:inherit;min-width:76px;height:30px;border-radius:8px;border:1px solid var(--line);background:none;color:var(--fg);cursor:pointer}
+.bt button:hover{background:var(--hov)}
+.bt button.pri{background:var(--acc);border-color:var(--acc);color:#0b0d10;font-weight:600}
+.pm{display:flex;align-items:center;gap:10px;padding:5px 12px 5px 14px}
+.pm .ic{width:16px;text-align:center;flex:none}
+.pm .l{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;flex:none}
+.seg button{font:inherit;font-size:11px;padding:3px 7px;border:0;background:none;color:var(--mut);cursor:pointer}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button:hover{background:var(--hov);color:var(--fg)}
+.seg button.on{background:var(--hov);color:var(--fg);font-weight:600}
+.seg button.on.allow{background:color-mix(in srgb,#3fb950 30%,transparent)}
+.seg button.on.block{background:color-mix(in srgb,#e5484d 30%,transparent)}
+:root.glass .bt button,:root.glass .seg{border-radius:15px}
 </style></head><body><div id="m"></div>
 <script>
 const SPEC = __SPEC__;
@@ -44,6 +61,47 @@ for (const it of SPEC.items) {
     m.append(i);
     if (it.focus) setTimeout(() => { i.focus(); i.select(); }, 0);
     continue;
+  }
+  if (it.type === "text") {
+    const d = document.createElement("div"); d.className = "tx";
+    if (it.title) { const b = document.createElement("b"); b.textContent = it.title; d.append(b); }
+    if (it.body) { const sp = document.createElement("span"); sp.textContent = it.body; d.append(sp); }
+    m.append(d); continue;
+  }
+  if (it.type === "list") {
+    const d = document.createElement("div"); d.className = "ls";
+    for (const x of it.items) {
+      const r = document.createElement("div"), ic = document.createElement("span"), l = document.createElement("span");
+      ic.textContent = x.icon || ""; l.textContent = x.label; r.append(ic, l); d.append(r);
+    }
+    m.append(d); continue;
+  }
+  if (it.type === "buttons") {
+    const d = document.createElement("div"); d.className = "bt";
+    for (const x of it.items) {
+      const b = document.createElement("button"); b.textContent = x.label;
+      if (x.primary) b.className = "pri";
+      b.onclick = () => send({ a: x.action });
+      d.append(b);
+    }
+    m.append(d);
+    const pri = d.querySelector(".pri"); if (pri) setTimeout(() => pri.focus(), 0);
+    continue;
+  }
+  if (it.type === "perm") {
+    const d = document.createElement("div"); d.className = "pm";
+    const ic = document.createElement("span"); ic.className = "ic"; ic.textContent = it.icon || "";
+    const l = document.createElement("span"); l.className = "l"; l.textContent = it.label;
+    const seg = document.createElement("div"); seg.className = "seg";
+    for (const [v, t] of [["ask", "Ask"], ["allow", "Allow"], ["block", "Block"]]) {
+      const b = document.createElement("button"); b.textContent = t; b.className = v + (it.value === v ? " on" : "");
+      b.onclick = () => {
+        for (const x of seg.children) x.classList.toggle("on", x === b);
+        send({ a: it.action, kind: it.kind, v });
+      };
+      seg.append(b);
+    }
+    d.append(ic, l, seg); m.append(d); continue;
   }
   if (it.type === "swatches") {
     const row = document.createElement("div"); row.className = "sw";

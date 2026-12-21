@@ -113,6 +113,17 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--
 #star:hover{color:var(--fg)}
 #star.on{color:var(--acc)}
 #url{padding-right:34px}
+/* Site button: lock (or warning) at the left of the address; opens the
+   site's permissions. */
+#site{width:26px;height:26px;margin-right:-30px;margin-left:4px;border:0;border-radius:13px;background:none;color:var(--mut);display:grid;place-items:center;z-index:1;padding:0}
+#site:hover{background:var(--tabh);color:var(--fg)}
+#site svg{width:14px;height:14px}
+#site.warn{color:#e0a030}
+#site[hidden]{display:none}
+#site:not([hidden])+#url{padding-left:32px}
+/* Camera or microphone in use: a red dot on the tab's icon. */
+.tab.cap .ic{position:relative;overflow:visible}
+.tab.cap .ic::after{content:"";position:absolute;right:-3px;bottom:-3px;width:8px;height:8px;border-radius:50%;background:#e5484d;box-shadow:0 0 0 2px var(--bar)}
 /* Bookmarks bar (shown when there are bookmarks). */
 #bmbar{display:none;height:30px;padding:0 8px 4px;gap:2px;align-items:center;overflow:hidden;background:var(--bar)}
 .bm #bar{height:110px}
@@ -190,6 +201,7 @@ body.fs #bar{display:none}
     <button class="b" id="back" title="Back (Alt+Left)">&#8592;</button>
     <button class="b" id="fwd" title="Forward (Alt+Right)">&#8594;</button>
     <button class="b" id="rel" title="Reload (Ctrl+R)">&#8635;</button>
+    <button id="site" title="Site permissions"></button>
     <input id="url" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
     <button id="star" title="Bookmark this page (Ctrl+D)">&#9734;</button>
     <span id="zoom"></span>
@@ -289,7 +301,8 @@ function renderTabs() {
     el.className = "tab" + (t.id === S.active ? " on" : "") + (t.pinned ? " pin" : "") + (t.unloaded ? " off" : "") + (t.loading ? " load" : "")
       + (isl ? " inisl" : "") + (last ? " islend" : "") + (isl && isl.collapsed && t.id !== S.active ? " hid" : "");
     if (isl) el.style.setProperty("--ic", isl.color); else el.style.removeProperty("--ic");
-    el.title = tabTitle(t) + (t.pinned ? "  (pinned: double-click to unpin)" : "") + (t.unloaded ? "  (unloaded to save memory)" : "");
+    el.classList.toggle("cap", !!t.capture);
+    el.title = tabTitle(t) + (t.capture ? "  (using your " + ["", "camera", "microphone", "camera and microphone"][t.capture] + ")" : "") + (t.pinned ? "  (pinned: double-click to unpin)" : "") + (t.unloaded ? "  (unloaded to save memory)" : "");
     el.dataset.index = i;
     const title = tabTitle(t);
     if (el.children[1].textContent !== title) el.children[1].textContent = title;
@@ -415,6 +428,9 @@ function renderTabs() {
 })();
 // ---------- bookmarks ----------
 $("star").onclick = () => cmd("bookmark");
+$("site").onclick = () => send({ t: "site_menu", x: Math.max(0, $("site").getBoundingClientRect().left - 6) });
+const LOCK = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>';
+const WARN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2 14.5 13.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1"/></svg>';
 let bmKey = "";
 function renderBookmarks() {
   document.documentElement.classList.toggle("bm", !!S.bmBar);
@@ -423,6 +439,12 @@ function renderBookmarks() {
   $("star").innerHTML = on ? "&#9733;" : "&#9734;";
   $("star").title = on ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)";
   $("star").style.visibility = /^(https?|file):/.test(S.url || "") ? "" : "hidden";
+  const sk = /^https:/.test(S.url || "") ? "s" : /^http:/.test(S.url || "") ? "w" : "";
+  if ($("site")._k !== sk) {
+    $("site")._k = sk; $("site").hidden = !sk; $("site").classList.toggle("warn", sk === "w");
+    $("site").innerHTML = sk === "s" ? LOCK : sk === "w" ? WARN : "";
+    $("site").title = sk === "w" ? "Not secure. Site permissions" : "Site permissions";
+  }
   const list = S.bookmarks || [];
   const key = JSON.stringify(list);
   if (key === bmKey) { fitBookmarks(); return; } // unchanged: keep the elements (and their icons)

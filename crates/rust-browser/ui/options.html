@@ -52,12 +52,15 @@ button.primary{background:var(--acc);border-color:var(--acc);color:#0b0d10;font-
 .chip button{padding:0 6px;border:0;border-radius:8px;font-size:14px;line-height:18px}
 .saved{position:fixed;right:20px;bottom:20px;padding:8px 14px;border-radius:8px;background:var(--card);border:1px solid var(--line);color:var(--mut);opacity:0;transition:opacity .2s}
 .saved.on{opacity:1}
+.chip.allow{border-color:color-mix(in srgb,#3fb950 55%,var(--line))}
+.chip.block{border-color:color-mix(in srgb,#e5484d 55%,var(--line))}
+.chip i{font-style:normal;color:var(--mut)}
 .pick{display:flex;gap:8px;align-items:center}.pick input{min-width:0}
 </style></head>
 <body>
 <nav>
   <h1>OPTIONS</h1><div class="by">Rust Browser · By Lygion</div>
-  <a href="#privacy">Privacy</a><a href="#passwords">Passwords</a><a href="#general">General</a><a href="#downloads">Downloads</a><a href="#appearance">Appearance</a>
+  <a href="#privacy">Privacy</a><a href="#permissions">Site permissions</a><a href="#passwords">Passwords</a><a href="#general">General</a><a href="#downloads">Downloads</a><a href="#appearance">Appearance</a>
   <a href="#performance">Performance &amp; cache</a><a href="#shield">Ad &amp; tracker blocking</a>
   <a href="#updates">Updates</a><a href="#about">Setup &amp; about</a>
 </nav>
@@ -72,6 +75,9 @@ button.primary{background:var(--acc);border-color:var(--acc);color:#0b0d10;font-
     <div class="row"><div class="l"><b>Check links before you open them</b><small>Point at a link to see a warning if it's disguised (it says Google but goes somewhere else, a look-alike address, a hidden short link) or a known phishing or malware site. Known dangerous sites are also stopped with a warning page. Checked on this computer: links aren't sent anywhere.</small></div><label class="sw"><input type="checkbox" data-k="link_guard"><span></span></label></div>
     <div class="row"><div class="l"><b>Clear browsing history now</b><small>Removes every visited page from history and address bar suggestions.</small></div><button data-cmd="clear_history">Clear history</button></div>
   </div>
+
+  <h2 id="permissions">Site permissions</h2>
+  <div class="card" id="perms"></div>
 
   <h2 id="passwords">Passwords</h2>
   <div class="card">
@@ -217,8 +223,36 @@ $("engine").addEventListener("change", () => {
 $("customurl").addEventListener("change", () => { const v = $("customurl").value.trim(); if (v.includes("{}") && /^https?:\/\//.test(v)) set("search_url", v); });
 document.addEventListener("click", (e) => { const b = e.target.closest("[data-cmd]"); if (b) send({ t: "opt_cmd", c: b.dataset.cmd }); });
 
-window.OPT = { update(c) { CFG = c; render(); } };
+// Sites you allowed or blocked (camera, microphone, location...).
+function perms(list) {
+  const box = $("perms"); box.textContent = "";
+  const row = (html) => { const d = document.createElement("div"); d.className = "row"; d.innerHTML = html; box.append(d); return d; };
+  if (!list.length) {
+    row('<div class="l"><b>No sites yet</b><small>When a site wants your camera, microphone, location or to show notifications, Rust Browser asks you first. Sites you allow or block are listed here. You can also change them from the lock at the left of the address bar.</small></div>');
+    return;
+  }
+  const head = row('<div class="l"><b>Allowed and blocked sites</b><small>Reset a site to have it ask again next time.</small></div><button>Reset all</button>');
+  head.querySelector("button").onclick = () => send({ t: "perm_reset", origin: "", kind: "" });
+  const sites = new Map();
+  for (const p of list) { if (!sites.has(p.origin)) sites.set(p.origin, []); sites.get(p.origin).push(p); }
+  for (const [origin, ps] of sites) {
+    const d = row('<div class="l"><b></b><div class="chips"></div></div><button>Reset</button>');
+    d.querySelector("b").textContent = origin.replace(/^https?:\/\//, "");
+    const chips = d.querySelector(".chips");
+    for (const p of ps) {
+      const c = document.createElement("span"); c.className = "chip " + p.state;
+      const t = document.createElement("span"); t.textContent = p.label + " ";
+      const st = document.createElement("i"); st.textContent = p.state === "allow" ? "allowed" : "blocked";
+      const x = document.createElement("button"); x.textContent = "\u00d7"; x.title = "Reset";
+      x.onclick = () => send({ t: "perm_reset", origin: p.origin, kind: p.kind });
+      c.append(t, st, x); chips.append(c);
+    }
+    d.querySelector(":scope > button").onclick = () => send({ t: "perm_reset", origin, kind: "" });
+  }
+}
+window.OPT = { update(c) { CFG = c; render(); }, perms };
 render();
 send({ t: "opt_ready" });
+send({ t: "perm_list" });
 </script>
 </body></html>

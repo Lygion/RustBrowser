@@ -10,6 +10,13 @@ version without one, and Rust Browser shows it before and after updating.
   - **Glass:** neutral frosted glass in soft greys.
   - **Glass (colourful):** the same glass over a purple, teal and pink colour wash.
 
+- **Site permissions.** You now decide which sites can use your camera, microphone, location, notifications and more:
+  - When a site asks, a prompt under the address bar says what it wants. Allow or Block is remembered for that site. Closing the prompt blocks it just this once.
+  - Click the lock at the left of the address bar to see and change the current site's permissions (Ask, Allow or Block), or reset them.
+  - Options has a new **Site permissions** section listing every site you've allowed or blocked, with Reset buttons.
+  - A tab using your camera or microphone shows a red dot on its icon.
+  - Only the tab you're looking at can ask. A background tab asking is blocked this once.
+
 ### Fixed
 - The "Bring your bookmarks over" card on the new-tab page showed even when there was nothing to import, and came back after clicking No thanks.
 - **Downloads no longer ask twice or save the file twice.** When a download link opened in a new tab (as many sites and email attachments do), the new tab stayed blank, as it should. But the browser mistook that blank tab for a page that had failed to load and loaded the link again, which started the same download a second time.

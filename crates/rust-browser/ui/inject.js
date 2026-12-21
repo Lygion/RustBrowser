@@ -130,3 +130,30 @@ window.addEventListener("pointerdown", () => {
   };
   for (const ev of ["timeupdate", "pause", "seeked", "ended"]) document.addEventListener(ev, report, true);
 })();
+// Camera / microphone in use: tell the browser, so the tab shows a red dot.
+(function () {
+  if (window.top !== window || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+  const md = navigator.mediaDevices, orig = md.getUserMedia.bind(md);
+  const tracks = new Set();
+  let last = 0, timer = 0;
+  const check = () => {
+    let c = 0;
+    for (const t of tracks) {
+      if (t.readyState !== "live") { tracks.delete(t); continue; }
+      c |= t.kind === "video" ? 1 : 2;
+    }
+    if (c !== last) { last = c; window.ipc.postMessage(JSON.stringify({ t: "capture", c })); }
+    if (!tracks.size) { clearInterval(timer); timer = 0; }
+  };
+  md.getUserMedia = function (constraints) {
+    return orig(constraints).then((s) => {
+      for (const t of s.getTracks()) { tracks.add(t); t.addEventListener("ended", check); }
+      if (!timer) timer = setInterval(check, 1000);
+      check();
+      return s;
+    });
+  };
+  const stop = MediaStreamTrack.prototype.stop;
+  MediaStreamTrack.prototype.stop = function () { stop.call(this); if (tracks.has(this)) setTimeout(check, 0); };
+  addEventListener("pagehide", () => { if (last) { last = 0; window.ipc.postMessage('{"t":"capture","c":0}'); } });
+})();

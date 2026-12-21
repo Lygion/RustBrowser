@@ -30,6 +30,9 @@ pub struct Tab {
     /// The user muted this tab.
     #[serde(skip)]
     pub muted: bool,
+    /// The page is using the camera (1) and/or microphone (2).
+    #[serde(skip)]
+    pub capture: u8,
     #[serde(default = "one")]
     pub zoom: f64,
     /// The tab island this tab belongs to.
@@ -117,6 +120,7 @@ impl TabManager {
             island: None,
             audible: false,
             muted: false,
+            capture: 0,
             media: None,
         };
         let pos = match (after_active, self.active.and_then(|a| self.index_of(a))) {
