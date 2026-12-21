@@ -6,7 +6,9 @@ version without one, and Rust Browser shows it before and after updating.
 ## 0.9.13 - 2026-12-21
 
 ### New
-- **Glass theme.** A new theme inspired by the rounded glass look of the latest iPhone software: frosted, see-through tabs and toolbar shaped like rounded capsules, over a soft purple, teal and pink colour wash. The new-tab page, Bookmarks, History, Options and the drop-down menus match it. Pick it under Options > Theme.
+- **Glass themes.** Two new themes inspired by the rounded glass look of the latest iPhone software, with the tabs and toolbar as frosted, see-through rounded capsules. The new-tab page, Bookmarks, History, Options and the drop-down menus match them. Pick one under Options > Theme:
+  - **Glass:** neutral frosted glass in soft greys.
+  - **Glass (colourful):** the same glass over a purple, teal and pink colour wash.
 
 ### Fixed
 - The "Bring your bookmarks over" card on the new-tab page showed even when there was nothing to import, and came back after clicking No thanks.

@@ -380,6 +380,8 @@ fn bg_color(theme: &str) -> (u8, u8, u8, u8) {
     if theme == "light" {
         (245, 246, 248, 255)
     } else if theme == "glass" {
+        (24, 25, 29, 255)
+    } else if theme == "glass-color" {
         (17, 20, 43, 255)
     } else {
         (15, 17, 21, 255)
@@ -693,7 +695,7 @@ impl App {
             return;
         };
         new.cache_size_mb = browser_core::cache::clamp_mb(new.cache_size_mb);
-        if !matches!(new.theme.as_str(), "dark" | "light" | "glass") {
+        if !matches!(new.theme.as_str(), "dark" | "light" | "glass" | "glass-color") {
             new.theme = "dark".into();
         }
         if !matches!(new.tracking_prevention.as_str(), "basic" | "balanced" | "strict") {
@@ -977,6 +979,7 @@ impl App {
         self.close_popup();
         let theme = match self.settings.theme.as_str() {
             t @ ("light" | "glass") => t,
+            "glass-color" => "glass tint",
             _ => "dark",
         };
         let html = MENU_HTML

@@ -4,8 +4,9 @@
 :root{--bg:#0f1115;--fg:#e6e8ee;--mut:#8a90a0;--card:#161a21;--line:#262a33;--acc:__ACCENT__}
 :root.light{--bg:#f5f6f8;--fg:#16181d;--mut:#5d6370;--card:#fff;--line:#dfe2e8}
 /* Glass theme: frosted, rounded panels over a soft colour wash. */
-:root.glass{--bg:#11142b;--fg:#f3f4fb;--mut:#aeb2cc;--card:rgba(255,255,255,.075);--line:rgba(255,255,255,.15)}
-:root.glass body{background:radial-gradient(900px 520px at 8% -8%,rgba(124,92,255,.55),transparent 62%),radial-gradient(820px 520px at 92% -4%,rgba(20,184,196,.45),transparent 62%),radial-gradient(900px 700px at 55% 115%,rgba(236,72,153,.35),transparent 60%),linear-gradient(165deg,#161936,#0b0e1f) fixed}
+:root.glass{--bg:#18191d;--fg:#f3f4fb;--mut:#aeb2cc;--card:rgba(255,255,255,.075);--line:rgba(255,255,255,.15)}
+:root.glass body{background:radial-gradient(1100px 620px at 18% -12%,rgba(255,255,255,.13),transparent 62%),radial-gradient(900px 640px at 88% 112%,rgba(255,255,255,.07),transparent 60%),linear-gradient(165deg,#2a2c31,#16171b) fixed}
+:root.glass.tint body{background:radial-gradient(900px 520px at 8% -8%,rgba(124,92,255,.55),transparent 62%),radial-gradient(820px 520px at 92% -4%,rgba(20,184,196,.45),transparent 62%),radial-gradient(900px 700px at 55% 115%,rgba(236,72,153,.35),transparent 60%),linear-gradient(165deg,#161936,#0b0e1f) fixed}
 
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -43,7 +44,7 @@ h2{font-size:13px;color:var(--mut);font-weight:600;margin:22px 0 6px;text-transf
 </main>
 <script>
 let CFG = __CONFIG__;
-if (CFG.theme === "light" || CFG.theme === "glass") document.documentElement.classList.add(CFG.theme);
+const T = CFG.theme; document.documentElement.classList.add(...({ light: ["light"], glass: ["glass"], "glass-color": ["glass", "tint"] }[T] || []));
 document.getElementById("privnote").hidden = !CFG.private;
 const $ = (id) => document.getElementById(id);
 const send = (o) => window.ipc.postMessage(JSON.stringify(o));
