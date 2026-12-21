@@ -3,6 +3,11 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.13 - 2026-12-21
+
+### Fixed
+- **Downloads no longer ask twice or save the file twice.** When a download link opened in a new tab (as many sites and email attachments do), the new tab stayed blank, as it should. But the browser mistook that blank tab for a page that had failed to load and loaded the link again, which started the same download a second time.
+
 ## 0.9.12 - 2026-12-20
 
 ### New

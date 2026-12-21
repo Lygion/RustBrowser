@@ -202,6 +202,8 @@ pub enum Ev {
 
 #[derive(Debug)]
 pub enum PageEv {
+    /// The page's navigation turned into a download.
+    Downloading,
     /// A message from the page: (address of the page that sent it, body).
     Ipc(String, String),
     /// A browser keyboard shortcut pressed while the page had focus.
@@ -1440,11 +1442,11 @@ impl App {
         host::on_audio_changed(&v, move |playing| {
             let _ = p.send_event(Ev::Page(s.get(), PageEv::Audio(playing)));
         });
-        let (p, s) = (self.proxy.clone(), slot);
+        let (p, s) = (self.proxy.clone(), slot.clone());
         host::on_url_changed(&v, move |u, same_doc| {
             let _ = p.send_event(Ev::Page(s.get(), PageEv::Url(u, same_doc)));
         });
-        let (p, pol) = (self.proxy.clone(), self.dl_policy.clone());
+        let (p, pol, s) = (self.proxy.clone(), self.dl_policy.clone(), slot.clone());
         downloads::hook(
             &v,
             move || {
@@ -1452,6 +1454,10 @@ impl App {
                 downloads::Policy { ask, folder }
             },
             move |e| {
+                // Sent first, so the tab knows before its load finishes.
+                if matches!(e, downloads::DlEv::Ask { .. } | downloads::DlEv::Started { .. }) {
+                    let _ = p.send_event(Ev::Page(s.get(), PageEv::Downloading));
+                }
                 let _ = p.send_event(Ev::Download(e));
             },
         );
@@ -2698,6 +2704,11 @@ impl App {
                     let _ = v.load_html(&guard_page(&url));
                 }
                 self.render();
+            }
+            // A new tab opened for a download stays blank. That is expected,
+            // so don't load the address again (which downloads it twice).
+            PageEv::Downloading => {
+                self.first_load.remove(&id);
             }
             PageEv::Audio(playing) => {
                 if let Some(t) = self.tabs.get_mut(id)
