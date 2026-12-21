@@ -379,6 +379,8 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
 fn bg_color(theme: &str) -> (u8, u8, u8, u8) {
     if theme == "light" {
         (245, 246, 248, 255)
+    } else if theme == "glass" {
+        (17, 20, 43, 255)
     } else {
         (15, 17, 21, 255)
     }
@@ -691,7 +693,7 @@ impl App {
             return;
         };
         new.cache_size_mb = browser_core::cache::clamp_mb(new.cache_size_mb);
-        if !matches!(new.theme.as_str(), "dark" | "light") {
+        if !matches!(new.theme.as_str(), "dark" | "light" | "glass") {
             new.theme = "dark".into();
         }
         if !matches!(new.tracking_prevention.as_str(), "basic" | "balanced" | "strict") {
@@ -973,7 +975,10 @@ impl App {
         let island = spec["island"].as_u64().map(|i| i as browser_core::tabs::IslandId);
         let tab = spec["tab"].as_u64();
         self.close_popup();
-        let theme = if self.settings.theme == "light" { "light" } else { "dark" };
+        let theme = match self.settings.theme.as_str() {
+            t @ ("light" | "glass") => t,
+            _ => "dark",
+        };
         let html = MENU_HTML
             .replace("__THEME__", theme)
             .replace("__ACCENT__", &self.safe_accent())

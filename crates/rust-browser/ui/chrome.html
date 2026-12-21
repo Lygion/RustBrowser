@@ -3,6 +3,26 @@
 <style>
 :root{--bg:#0f1115;--bar:#14171d;--tab:#1b1f27;--tabh:#222733;--fg:#e6e8ee;--mut:#8a90a0;--line:#262a33;--acc:#4fd1c5}
 :root.light{--bg:#eceef2;--bar:#f7f8fa;--tab:#e3e6eb;--tabh:#d8dce3;--fg:#16181d;--mut:#5d6370;--line:#d3d7de}
+/* Glass theme: rounded, frosted capsules over a soft colour wash. */
+:root.glass{--bg:rgba(255,255,255,.16);--bar:rgba(26,29,58,.78);--tab:rgba(255,255,255,.07);--tabh:rgba(255,255,255,.13);--fg:#f3f4fb;--mut:#aeb2cc;--line:rgba(255,255,255,.15)}
+:root.glass body{background:radial-gradient(900px 520px at 8% -8%,rgba(124,92,255,.55),transparent 62%),radial-gradient(820px 520px at 92% -4%,rgba(20,184,196,.45),transparent 62%),radial-gradient(900px 700px at 55% 115%,rgba(236,72,153,.35),transparent 60%),linear-gradient(165deg,#161936,#0b0e1f)}
+:root.glass #bar{background:none;border-bottom:0}
+:root.glass #tabs{padding:5px 6px 3px;gap:5px}
+:root.glass .tab{border-radius:14px;border:1px solid rgba(255,255,255,.08);backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) saturate(170%);box-shadow:inset 0 1px 0 rgba(255,255,255,.22)}
+:root.glass .tab.on{background:rgba(255,255,255,.2);border-color:rgba(255,255,255,.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 4px 14px rgba(0,0,0,.25)}
+:root.glass .tab.on::after{left:auto;right:auto;top:auto;bottom:3px;left:50%;width:18px;margin-left:-9px;height:3px;border-radius:2px}
+:root.glass .tab.inisl::before{left:12px;right:12px;bottom:1px;border-radius:2px}
+:root.glass .isl{border-radius:11px}
+:root.glass #plus{border-radius:50%}
+:root.glass #tool{margin:0 8px;height:38px;border-radius:19px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.1);backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) saturate(170%);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 6px 22px rgba(0,0,0,.22)}
+:root.glass .b{border-radius:50%}
+:root.glass #url{background:rgba(0,0,0,.22);border-color:rgba(255,255,255,.08)}
+:root.glass #url:focus{background:rgba(0,0,0,.32);border-color:var(--acc)}
+:root.glass #bmbar{background:none;padding-top:4px}
+:root.glass .bmi{border-radius:12px}
+:root.glass #win button{border-radius:0}
+:root.glass #pbox,:root.glass #fbbox{border-radius:22px;border-color:rgba(255,255,255,.18);backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) saturate(170%);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 6px 22px rgba(0,0,0,.22)}
+
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--fg);font:13px system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none;-webkit-user-select:none}
 #bar{position:fixed;inset:0 0 auto 0;height:80px;background:var(--bar);border-bottom:1px solid var(--line)}
@@ -742,6 +762,7 @@ window.K = {
   render(st) {
     S = st;
     document.documentElement.classList.toggle("light", st.theme === "light");
+    document.documentElement.classList.toggle("glass", st.theme === "glass");
     document.documentElement.style.setProperty("--acc", st.accent);
     renderTabs();
     if (document.activeElement !== url || !document.hasFocus()) url.value = shownUrl(st.url);
