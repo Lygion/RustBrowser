@@ -27,6 +27,38 @@ thread_local! {
     static PENDING: RefCell<HashMap<u64, Pending>> = RefCell::new(HashMap::new());
     static OPS: RefCell<HashMap<u64, ICoreWebView2DownloadOperation>> = RefCell::new(HashMap::new());
     static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    /// Recent downloads (when, url, file name without " (1)"), to drop repeats.
+    static RECENT: RefCell<Vec<(std::time::Instant, String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `cat (2).gif` -> `cat.gif`: the engine numbers a name that's taken.
+fn base_name(p: &Path) -> String {
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name.as_str(), ""),
+    };
+    let stem = match stem.rfind(" (") {
+        Some(i) if stem.ends_with(')') && stem[i + 2..stem.len() - 1].chars().all(|c| c.is_ascii_digit()) => &stem[..i],
+        _ => stem,
+    };
+    format!("{stem}{ext}")
+}
+
+/// Some pages start the same download twice in a row (a click handler
+/// plus the link itself, or a script retrying). The second one would ask
+/// again and save a copy, so it is dropped.
+fn is_repeat(url: &str, name: &str) -> bool {
+    let now = std::time::Instant::now();
+    RECENT.with(|r| {
+        let mut r = r.borrow_mut();
+        r.retain(|(t, _, _)| now.duration_since(*t).as_secs() < 10);
+        let dup = r.iter().any(|(_, u, n)| u == url || (!name.is_empty() && n == name));
+        if !dup {
+            r.push((now, url.to_string(), name.to_string()));
+        }
+        dup
+    })
 }
 
 /// How downloads should be saved (read on every download).
@@ -60,6 +92,10 @@ pub fn hook(
                 let suggested = PathBuf::from(take_pwstr(p));
                 // Our own downloads UI replaces the engine's.
                 args.SetHandled(true)?;
+                if is_repeat(&url, &base_name(&suggested)) {
+                    args.SetCancel(true)?;
+                    return Ok(());
+                }
                 let key = NEXT.with(|n| {
                     let k = n.get();
                     n.set(k + 1);
@@ -144,6 +180,12 @@ fn track(key: u64, op: &ICoreWebView2DownloadOperation, send: impl Fn(DlEv) + Cl
 pub fn resolve(key: u64, path: Option<&Path>) -> Option<(String, u64)> {
     use windows::core::HSTRING;
     let (args, deferral, url) = PENDING.with(|m| m.borrow_mut().remove(&key))?;
+    // The repeat window starts again once you've answered the dialog.
+    RECENT.with(|r| {
+        for e in r.borrow_mut().iter_mut().filter(|e| e.1 == url) {
+            e.0 = std::time::Instant::now();
+        }
+    });
     let out = unsafe {
         match path {
             Some(p) => {

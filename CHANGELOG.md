@@ -3,6 +3,11 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.14 - 2026-12-22
+
+### Fixed
+- **Downloads asking twice, take two.** Some pages start the same download a second time right after the first, so the Save dialog came back and offered to save a copy ("name (1).gif"). A repeat of the same file within a few seconds of the first is now ignored.
+
 ## 0.9.13 - 2026-12-21
 
 ### New
