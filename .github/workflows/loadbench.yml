@@ -1,0 +1,32 @@
+name: Page load benchmark
+# Run by hand: compares page load times with and without the ad blocker's
+# request filter (every request passes through the app).
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: Pages to load (space separated)
+        default: https://github.com/rust-lang/rust https://www.bbc.com/news
+jobs:
+  loadbench:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Benchmark
+        shell: pwsh
+        run: |
+          cargo build --release --example loadbench
+          $exe = "target\release\examples\loadbench.exe"
+          foreach ($u in "${{ inputs.urls }}".Split(" ")) {
+            "=== $u"
+            foreach ($round in 1..2) {
+              foreach ($mode in "nohook", "hook") {
+                $d = "$env:RUNNER_TEMP\lb-$mode-$round-$([guid]::NewGuid())"
+                $p = Start-Process $exe -ArgumentList $d, $mode, $u -PassThru -NoNewWindow -RedirectStandardOutput "out.txt"
+                if (-not $p.WaitForExit(120000)) { $p.Kill(); "timed out" }
+                Get-Content "out.txt"
+              }
+            }
+          }
