@@ -5,6 +5,9 @@ version without one, and Rust Browser shows it before and after updating.
 
 ## 0.9.14 - 2026-12-22
 
+### Faster
+- **Sites where blocking is off now load at full speed.** The ad blocker looks at every request a page makes, and in a timing test on Windows that sometimes held up page loads (once by about 4 seconds, against a quarter of a second without it). It now steps aside completely on any site where you've turned blocking off: click the shield to turn it off for a site you trust, like your own web apps.
+
 ### Fixed
 - **Downloads asking twice, take two.** Some pages start the same download a second time right after the first, so the Save dialog came back and offered to save a copy ("name (1).gif"). A repeat of the same file within a few seconds of the first is now ignored.
 

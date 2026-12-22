@@ -137,21 +137,27 @@ pub fn install(
             let _ = p.SetPreferredTrackingPreventionLevel(level);
         }
 
-        let filter = HSTRING::from("*");
-        let added = match core.cast::<ICoreWebView2_22>() {
-            // Newer runtimes: also see requests from workers.
-            Ok(c22) => c22.AddWebResourceRequestedFilterWithRequestSourceKinds(
-                &filter,
-                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-            ),
-            Err(_) => {
-                core.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+        // Seeing every request costs time: the engine hands each one to
+        // the browser and waits, and on a measured run that stalled some
+        // page loads by up to 4 s. So the filter is on only where it's
+        // needed, and is taken off on sites where blocking is off.
+        fn set_filter(core: &ICoreWebView2, on: bool) -> windows::core::Result<()> {
+            let filter = HSTRING::from("*");
+            let (ctx, kinds) = (COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
+            unsafe {
+                match core.cast::<ICoreWebView2_22>() {
+                    // Newer runtimes: also see requests from workers.
+                    Ok(c) if on => c.AddWebResourceRequestedFilterWithRequestSourceKinds(&filter, ctx, kinds),
+                    Ok(c) => c.RemoveWebResourceRequestedFilterWithRequestSourceKinds(&filter, ctx, kinds),
+                    Err(_) if on => core.AddWebResourceRequestedFilter(&filter, ctx),
+                    Err(_) => core.RemoveWebResourceRequestedFilter(&filter, ctx),
+                }
             }
-        };
-        if added.is_err() {
+        }
+        if set_filter(&core, true).is_err() {
             return;
         }
+        let filtered = std::rc::Rc::new(std::cell::Cell::new(true));
 
         // Scriptlets (YouTube ad removal and the like) must run before the
         // page's own scripts. On every top-level navigation, register this
@@ -176,6 +182,11 @@ pub fn install(
                         let s = shield_nav.borrow();
                         let site_on = browser_core::privacy::site_key(&uri)
                             .is_none_or(|k| !s.off_sites.contains(&k));
+                        // Filter only pages that need it.
+                        let need = site_on && uri.starts_with("http") && (s.block_ads || s.anti_tracking);
+                        if need != filtered.get() && set_filter(&core_nav, need).is_ok() {
+                            filtered.set(need);
+                        }
                         if s.block_ads && site_on && uri.starts_with("http") {
                             s.filters.scriptlet_js(&uri).unwrap_or_default()
                         } else {
