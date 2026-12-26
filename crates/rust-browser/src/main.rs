@@ -181,6 +181,8 @@ pub enum Ev {
     MakeSpare,
     /// Something happened to a download.
     Download(downloads::DlEv),
+    /// Check on downloads in progress (their tab may be gone).
+    DlPoll,
     /// A page loaded ahead of time wasn't opened: drop it (generation).
     PrerenderExpired(u64),
     /// Show the latest blocked-request count in the toolbar.
@@ -325,6 +327,7 @@ struct App {
     /// Open the import panel when the Bookmarks page next loads.
     bm_open_import: std::cell::Cell<bool>,
     /// The permission prompt on screen: tab, site, held requests, kinds.
+    dl_polling: bool,
     perm_prompt: Option<(TabId, String, Vec<u64>, Vec<&'static str>)>,
     /// Requests waiting for that prompt to be answered.
     perm_queue: Vec<(TabId, perms::Request)>,
@@ -1075,6 +1078,59 @@ impl App {
         log(&format!("download: {url} -> {}", path.display()));
         self.downloads.insert(0, Download { key, url, path, received: 0, total, state: "progress" });
         self.downloads.truncate(30);
+        if !self.dl_polling {
+            self.dl_polling = true;
+            self.schedule_dl_poll();
+        }
+    }
+
+    fn schedule_dl_poll(&self) {
+        let p = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            let _ = p.send_event(Ev::DlPoll);
+        });
+    }
+
+    /// A download's updates come through the tab it started in. If that tab
+    /// is closed (often a blank tab a download link opened), they stop, and
+    /// the download looked stuck at 0% even after it had finished. So ask
+    /// each download every second, and if it can't answer, see whether its
+    /// file is there (the engine saves to a temporary name and renames it to
+    /// the real one only when it's complete).
+    fn poll_downloads(&mut self) {
+        let mut changed = false;
+        for d in self.downloads.iter_mut().filter(|d| d.state == "progress") {
+            match downloads::poll(d.key) {
+                Some((r, t, st)) => {
+                    changed |= d.received != r || d.state != st;
+                    d.received = r;
+                    d.total = t.max(d.total);
+                    d.state = st;
+                    if st == "done" {
+                        d.received = d.total.max(d.received);
+                    }
+                }
+                None => {
+                    if let Ok(m) = std::fs::metadata(&d.path)
+                        && m.len() > 0
+                    {
+                        d.state = "done";
+                        d.received = m.len();
+                        d.total = d.total.max(m.len());
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            self.render();
+        }
+        if self.downloads.iter().any(|d| d.state == "progress") {
+            self.schedule_dl_poll();
+        } else {
+            self.dl_polling = false;
+        }
     }
 
     /// The » at the end of the bookmarks bar: the bookmarks that didn't fit.
@@ -1108,7 +1164,7 @@ impl App {
             match d.state {
                 "progress" => {
                     let pct = (d.received * 100).checked_div(d.total).map(|p| format!("{p}%")).unwrap_or_else(|| human_size(d.received));
-                    items.push(json!({ "icon": "\u{2193}", "label": name, "badge": pct, "action": "noop" }));
+                    items.push(json!({ "icon": "\u{2193}", "label": name, "badge": pct, "action": "dl_show", "args": { "key": d.key } }));
                     items.push(json!({ "icon": "\u{00D7}", "label": "Cancel download", "action": "dl_cancel",
                                        "args": { "key": d.key }, "danger": true }));
                 }
@@ -3634,6 +3690,7 @@ fn main() -> wry::Result<()> {
         prewoken: HashMap::new(),
         import_sources: Vec::new(),
         bm_open_import: std::cell::Cell::new(false),
+        dl_polling: false,
         perm_prompt: None,
         perm_queue: Vec::new(),
         site_origin: None,
@@ -3778,6 +3835,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::Page(id, ev)) => app.on_page(id, ev),
             Event::UserEvent(Ev::PrerenderExpired(g)) => app.prerender_expired(g),
             Event::UserEvent(Ev::Download(e)) => app.on_download(e),
+            Event::UserEvent(Ev::DlPoll) => app.poll_downloads(),
             Event::UserEvent(Ev::Tick) => app.on_tick(),
             Event::UserEvent(Ev::CacheUsage(b)) => app.on_cache_usage(b),
             Event::UserEvent(Ev::PermList(list, site)) => app.on_perm_list(list, site),

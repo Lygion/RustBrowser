@@ -3,6 +3,12 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.15 - 2026-12-26
+
+### Fixed
+- **Finished downloads no longer stay stuck at 0%.** A download reports its progress through the tab it started in. When that tab was closed (often the blank tab a download link opens), the updates stopped, so a finished file still showed 0% and couldn't be opened from the downloads menu. Downloads are now checked every second until they finish, and once the file is complete it shows as done, ready to open or show in its folder.
+- Clicking a download that's still in progress opens its folder.
+
 ## 0.9.14 - 2026-12-22
 
 ### Faster

@@ -206,6 +206,28 @@ pub fn resolve(key: u64, path: Option<&Path>) -> Option<(String, u64)> {
     out
 }
 
+/// Ask a download where it stands: (received, total, state), state being
+/// "progress", "done" or "failed". None when the engine can't say (the tab
+/// it started in was closed, which stops its updates).
+pub fn poll(key: u64) -> Option<(u64, u64, &'static str)> {
+    let op = OPS.with(|m| m.borrow().get(&key).cloned())?;
+    unsafe {
+        let mut st = COREWEBVIEW2_DOWNLOAD_STATE::default();
+        op.State(&mut st).ok()?;
+        let mut r = 0i64;
+        op.BytesReceived(&mut r).ok()?;
+        let state = match st {
+            COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS => "progress",
+            COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => "done",
+            _ => "failed",
+        };
+        if state != "progress" {
+            OPS.with(|m| m.borrow_mut().remove(&key));
+        }
+        Some((r.max(0) as u64, total_bytes(&op), state))
+    }
+}
+
 pub fn cancel(key: u64) {
     if let Some(op) = OPS.with(|m| m.borrow().get(&key).cloned()) {
         unsafe {
