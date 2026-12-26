@@ -164,7 +164,7 @@ pub fn on_url_changed(wv: &WebView, f: impl Fn(String, bool) + 'static) {
                 if let Some(a) = &args {
                     let _ = a.IsNewDocument(&mut new_doc);
                 }
-                if let Some(u) = s.as_ref().and_then(&r1) {
+                if let Some(u) = s.as_ref().and_then(r1) {
                     f1(u, !new_doc.as_bool());
                 }
                 Ok(())
@@ -173,7 +173,7 @@ pub fn on_url_changed(wv: &WebView, f: impl Fn(String, bool) + 'static) {
         );
         let _ = core.add_HistoryChanged(
             &HistoryChangedEventHandler::create(Box::new(move |s, _| {
-                if let Some(u) = s.as_ref().and_then(&r2) {
+                if let Some(u) = s.as_ref().and_then(r2) {
                     f2(u, false);
                 }
                 Ok(())
