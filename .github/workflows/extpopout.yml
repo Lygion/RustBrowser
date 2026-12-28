@@ -36,9 +36,9 @@ jobs:
           $sw = (Get-Content "$bw\manifest.json" | ConvertFrom-Json).background.service_worker
           Set-Content "$bw\$sw" ($spy + "`n" + [IO.File]::ReadAllText("$bw\$sw")) -Encoding utf8
           foreach ($f in "popup\main.js") { if (Test-Path "$bw\$f") { Set-Content "$bw\$f" ($spy + "`n" + [IO.File]::ReadAllText("$bw\$f")) -Encoding utf8 } }
-          foreach ($t in @("mini", "$pwd\crates\rust-browser\examples\extpopout-mini"), @("bitwarden", $bw)) {
-            "=== $($t[0])"
-            $p = Start-Process $exe -ArgumentList "$env:RUNNER_TEMP\ep-$($t[0])", $t[1], $t[0] -PassThru -NoNewWindow -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          foreach ($t in @("mini", "$pwd\crates\rust-browser\examples\extpopout-mini", ""), @("mini", "$pwd\crates\rust-browser\examples\extpopout-mini", "guard"), @("bitwarden", $bw, "")) {
+            "=== $($t[0]) $($t[2])"
+            $p = Start-Process $exe -ArgumentList "$env:RUNNER_TEMP\ep-$($t[0])$($t[2])", $t[1], $t[0], "$($t[2])." -PassThru -NoNewWindow -RedirectStandardOutput out.txt -RedirectStandardError err.txt
             if (-not $p.WaitForExit(90000)) { $p.Kill(); "timed out" }
             Get-Content out.txt, err.txt
           }

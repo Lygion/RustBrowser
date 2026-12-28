@@ -1,5 +1,5 @@
 //! What happens to the Bitwarden panel when the extension opens its own
-//! window? (run on Windows: `extpopout <data folder> <extension folder> <mini|bitwarden>`)
+//! window? (run on Windows: `extpopout <data folder> <extension folder> <mini|bitwarden> [guard]`)
 //!
 //! Rust Browser shows an extension's pop-out windows in a panel. This does
 //! the same with a page and a panel, and prints every half second what is on
@@ -18,6 +18,9 @@ use tao::window::WindowBuilder;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::{HSTRING, Interface, PWSTR};
 use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+
+#[path = "../src/panel.rs"]
+mod panel_fix;
 
 const PORT: u16 = 47615;
 const PAGE: &str = r#"<!doctype html><title>login</title><body style="margin:0;background:#00ff00">
@@ -63,6 +66,11 @@ enum Ev {
     Close,
     Click(i32, i32),
     Sample,
+    Reload,
+    Fallback(String),
+    /// Look at the panel's place, like the app does.
+    Guard,
+    Gone,
     Quit,
 }
 
@@ -143,6 +151,7 @@ fn main() {
     let data = PathBuf::from(a.next().expect("data folder"));
     let ext = PathBuf::from(a.next().expect("extension folder"));
     let mini = a.next().as_deref() != Some("bitwarden");
+    let guard = a.next().as_deref() == Some("guard.");
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     serve(proxy.clone());
@@ -179,13 +188,18 @@ fn main() {
         match event {
             Event::NewEvents(StartCause::Init) => {
                 later(&proxy, 500, Ev::Sample);
-                later(&proxy, 45_000, Ev::Quit);
+                later(&proxy, if mini { 16_000 } else { 45_000 }, Ev::Quit);
             }
             Event::UserEvent(Ev::Log(m)) => say(format!("extension: {m}")),
             Event::UserEvent(Ev::Ready(id)) => {
                 say(format!("extension ready: {id}"));
                 let _ = page.load_url(&format!("http://127.0.0.1:{PORT}/"));
                 if !mini {
+                    // Load the page again once Bitwarden has started.
+                    later(&proxy, 8_000, Ev::Reload);
+                    // If its menu never showed, ask for its window directly.
+                    let u = format!("chrome-extension://{id}/popup/index.html?uilocation=popout&singleActionPopout=auth_unlockExtension");
+                    later(&proxy, 31_000, Ev::Fallback(u));
                     // Give Bitwarden time to start, then use its menu.
                     for (ms, x, y) in [(10_000, 200, 62), (13_000, 200, 110), (16_000, 600, 500), (17_000, 200, 62), (20_000, 200, 130), (23_000, 600, 500), (24_000, 200, 62), (27_000, 200, 160)] {
                         later(&proxy, ms, Ev::Click(x, y));
@@ -240,14 +254,42 @@ fn main() {
                         &mut t,
                     );
                 }
+                if guard {
+                    let p = proxy.clone();
+                    panel_fix::on_gone(&v, move || {
+                        let _ = p.send_event(Ev::Gone);
+                    });
+                    later(&proxy, 200, Ev::Guard);
+                }
                 let _ = v.focus();
                 panel = Some(v);
+            }
+            Event::UserEvent(Ev::Reload) => {
+                let _ = page.reload();
+            }
+            Event::UserEvent(Ev::Fallback(u)) => {
+                if panel.is_none() {
+                    say("asking for the unlock window directly".into());
+                    let _ = proxy.send_event(Ev::NewWindow(u));
+                }
+            }
+            Event::UserEvent(Ev::Guard) => {
+                if let Some(v) = &panel {
+                    if panel_fix::keep_in_place(v) {
+                        say("GUARD: panel had moved, put back".into());
+                    }
+                    later(&proxy, 200, Ev::Guard);
+                }
+            }
+            Event::UserEvent(Ev::Gone) => {
+                say("GUARD: panel is gone, closing it".into());
+                panel = None;
             }
             Event::UserEvent(Ev::Close) => say("panel: WindowCloseRequested".into()),
             Event::UserEvent(Ev::Sample) => {
                 let k = window.scale_factor();
                 let at = |x: f64, y: f64| pixel((x * k) as i32, (y * k) as i32);
-                let mut m = format!("screen: page {} panel {} {} {}", at(300.0, 600.0), at(790.0, 360.0), at(610.0, 70.0), at(970.0, 650.0));
+                let mut m = format!("screen: page {} menu {} {} panel {} {} {}", at(300.0, 600.0), at(200.0, 105.0), at(200.0, 135.0), at(790.0, 360.0), at(610.0, 70.0), at(970.0, 650.0));
                 if let Some(v) = &panel {
                     unsafe {
                         let c = v.controller();
