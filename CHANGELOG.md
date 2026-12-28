@@ -3,6 +3,14 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.16 - 2026-12-28
+
+### New
+- **Drag a tab out into its own window.** Drag a tab off the tab strip, onto the page or outside the browser, and it opens in a new window where you let go. The page comes along as it was (still playing, still scrolled, still signed in), with nothing reloaded.
+  - Drag a tab onto another window's tab strip to move it there. A window whose last tab leaves closes.
+  - Closing a window closes only that window. The browser quits when the last one closes.
+  - Every window and its tabs come back the next time you start the browser.
+
 ## 0.9.15 - 2026-12-26
 
 ### Fixed

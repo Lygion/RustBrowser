@@ -391,6 +391,14 @@ function renderTabs() {
   });
   box.addEventListener("dragstart", (e) => { const el = tabOf(e); if (el) e.dataTransfer.setData("text/rustbrowser-tab", el.dataset.id); });
   box.addEventListener("dragover", (e) => e.preventDefault());
+  // A tab dropped outside the tab strip (on the page, or outside the
+  // window) opens in a new window of its own.
+  box.addEventListener("dragend", (e) => {
+    const el = tabOf(e);
+    if (!el || e.dataTransfer.dropEffect !== "none" || (S.tabs || []).length < 2) return;
+    const out = e.clientY > innerHeight + 12 || e.clientY < -12 || e.clientX < -12 || e.clientX > innerWidth + 12;
+    if (out) send({ t: "tab_tear", id: +el.dataset.id, x: e.screenX, y: e.screenY });
+  });
   box.addEventListener("drop", (e) => {
     e.preventDefault();
     const el = tabOf(e);

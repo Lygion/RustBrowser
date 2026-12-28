@@ -207,6 +207,40 @@ impl TabManager {
         None
     }
 
+    /// A tab manager for another window: its tab ids start at `base`, so
+    /// they never clash with another window's.
+    pub fn with_id_base(base: TabId) -> Self {
+        Self { next_id: base.max(1), ..Default::default() }
+    }
+
+    /// Take a tab out (it's moving to another window): not remembered as
+    /// closed, and it leaves its island. Returns the tab, and the tab to
+    /// show instead if it was the active one.
+    pub fn detach(&mut self, id: TabId) -> Option<(Tab, Option<TabId>)> {
+        let i = self.index_of(id)?;
+        let mut tab = self.tabs.remove(i);
+        if tab.island.take().is_some() {
+            self.prune_islands();
+        }
+        let mut next = None;
+        if self.active == Some(id) {
+            self.active = None;
+            if !self.tabs.is_empty() {
+                next = Some(self.tabs[i.min(self.tabs.len() - 1)].id);
+            }
+        }
+        Some((tab, next))
+    }
+
+    /// Add a tab taken from another window, keeping its id, at the end.
+    pub fn adopt(&mut self, mut tab: Tab) -> TabId {
+        tab.pinned = false;
+        let id = tab.id;
+        self.next_id = self.next_id.max(id + 1);
+        self.tabs.push(tab);
+        id
+    }
+
     /// Pop the most recently closed tab (for Ctrl+Shift+T).
     pub fn take_closed(&mut self) -> Option<Tab> {
         self.closed.pop()
@@ -389,6 +423,22 @@ mod tests {
             m.activate(id, 0);
         }
         m
+    }
+
+    #[test]
+    fn detach_and_adopt_keep_the_tab() {
+        let mut a = TabManager::new();
+        let one = a.open("https://a.test/", false, 0);
+        let two = a.open("https://b.test/", false, 0);
+        a.activate(two, 0);
+        let (tab, next) = a.detach(two).unwrap();
+        assert_eq!(next, Some(one));
+        assert_eq!(a.len(), 1);
+        assert!(a.take_closed().is_none());
+        let mut b = TabManager::with_id_base(1 << 32);
+        assert_eq!(b.adopt(tab), two);
+        assert!(b.open("https://c.test/", false, 0) >= 1 << 32);
+        assert_eq!(b.get(two).unwrap().url, "https://b.test/");
     }
 
     #[test]

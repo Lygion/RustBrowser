@@ -35,7 +35,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tao::{
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
     window::{Fullscreen, WindowBuilder},
 };
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
@@ -147,7 +147,7 @@ const CHANGELOG_MD: &str = include_str!("../../../CHANGELOG.md");
 #[derive(Debug)]
 pub enum Ev {
     /// JSON message from the browser UI webview.
-    Chrome(String),
+    Chrome(usize, String),
     /// Something happened in a tab's webview.
     Page(TabId, PageEv),
     /// Periodic housekeeping (unload idle tabs, persist state).
@@ -243,6 +243,74 @@ struct Session {
     active: usize,
     #[serde(default)]
     islands: Vec<browser_core::tabs::Island>,
+    /// Other windows' tabs (a tab dragged out opens a window of its own).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    windows: Vec<Session>,
+}
+
+impl Session {
+    fn of(tabs: &TabManager) -> Session {
+        let list = tabs.session();
+        let active = list.iter().position(|t| Some(t.id) == tabs.active_id()).unwrap_or(0);
+        Session { tabs: list, active, islands: tabs.islands().to_vec(), windows: Vec::new() }
+    }
+}
+
+/// What belongs to one browser window. The window being worked on lives in
+/// App's own fields; the others wait here and are swapped in when one of
+/// their events comes in (see App::focus_win).
+struct WinState {
+    host: Host,
+    chrome: WebView,
+    chrome_ready: bool,
+    views: HashMap<TabId, WebView>,
+    tabs: TabManager,
+    size: (f64, f64),
+    palette_open: bool,
+    fullscreen: bool,
+    was_maximized: bool,
+    bw_popup: Option<WebView>,
+    menu: Option<Menu>,
+    bg_click: Option<(TabId, std::time::Instant)>,
+    bg_last: Option<(Option<TabId>, TabId)>,
+    perm_prompt: Option<(TabId, String, Vec<u64>, Vec<&'static str>)>,
+    perm_queue: Vec<(TabId, perms::Request)>,
+    site_origin: Option<String>,
+    spare: Option<(WebView, std::rc::Rc<std::cell::Cell<TabId>>)>,
+    spare_pending: bool,
+    prerender: Option<Prerender>,
+}
+
+/// Tab ids of window `n` start at n << 32, so they're unique across windows.
+fn id_base(n: usize) -> TabId {
+    (n as TabId) << 32
+}
+
+/// The toolbar webview of a window (`win` tags its messages).
+fn make_chrome(
+    host: &Host,
+    ctx: &mut WebContext,
+    proxy: &EventLoopProxy<Ev>,
+    engine: &host::EngineOptions,
+    theme: &str,
+    (width, bar_h): (f64, f64),
+    win: usize,
+) -> wry::Result<WebView> {
+    let p = proxy.clone();
+    let b = WebViewBuilder::new_with_web_context(ctx)
+        .with_html(CHROME_HTML.replace("__KEYMAP__", KEYMAP_JS))
+        .with_bounds(rect(0.0, 0.0, width, bar_h))
+        .with_background_color(bg_color(theme))
+        .with_hotkeys_zoom(false)
+        // The toolbar is our own inline page: it never navigates away,
+        // and only it may send toolbar messages.
+        .with_navigation_handler(|url| is_own_page_source(&url))
+        .with_ipc_handler(move |r| {
+            if is_own_page_source(&r.uri().to_string()) {
+                let _ = p.send_event(Ev::Chrome(win, r.into_body()));
+            }
+        });
+    host.build(host::platform_builder(b, engine))
 }
 
 struct Paths {
@@ -329,6 +397,13 @@ struct App {
     /// The permission prompt on screen: tab, site, held requests, kinds.
     dl_polling: bool,
     perm_prompt: Option<(TabId, String, Vec<u64>, Vec<&'static str>)>,
+    /// The window in App's own fields, and the other windows.
+    cur: usize,
+    others: Vec<(usize, WinState)>,
+    next_win: usize,
+    win_ids: HashMap<tao::window::WindowId, usize>,
+    /// A tab dragged off the tab strip: (tab, screen x, screen y).
+    tear: Option<(TabId, f64, f64)>,
     /// Requests waiting for that prompt to be answered.
     perm_queue: Vec<(TabId, perms::Request)>,
     /// The site the site panel is about.
@@ -1479,6 +1554,9 @@ impl App {
     /// Remember the window's spot after a move or resize (only while it is
     /// a normal window: not maximized, minimized or full screen).
     fn note_placement(&mut self) {
+        if self.cur != 0 {
+            return;
+        }
         let w = &self.host.window;
         if w.is_minimized() || self.fullscreen {
             return;
@@ -1502,6 +1580,238 @@ impl App {
             self.placement = Some(p);
             self.placement_dirty = true;
         }
+    }
+
+    // ------------------------------------------------------------- windows
+
+    /// Swap this window's things with App's own fields.
+    fn swap_win(&mut self, w: &mut WinState) {
+        use std::mem::swap;
+        swap(&mut self.host, &mut w.host);
+        swap(&mut self.chrome, &mut w.chrome);
+        swap(&mut self.chrome_ready, &mut w.chrome_ready);
+        swap(&mut self.views, &mut w.views);
+        swap(&mut self.tabs, &mut w.tabs);
+        swap(&mut self.size, &mut w.size);
+        swap(&mut self.palette_open, &mut w.palette_open);
+        swap(&mut self.fullscreen, &mut w.fullscreen);
+        swap(&mut self.was_maximized, &mut w.was_maximized);
+        swap(&mut self.bw_popup, &mut w.bw_popup);
+        swap(&mut self.menu, &mut w.menu);
+        swap(&mut self.bg_click, &mut w.bg_click);
+        swap(&mut self.bg_last, &mut w.bg_last);
+        swap(&mut self.perm_prompt, &mut w.perm_prompt);
+        swap(&mut self.perm_queue, &mut w.perm_queue);
+        swap(&mut self.site_origin, &mut w.site_origin);
+        swap(&mut self.spare, &mut w.spare);
+        swap(&mut self.spare_pending, &mut w.spare_pending);
+        swap(&mut self.prerender, &mut w.prerender);
+    }
+
+    /// Make window `w` the one App's fields are about.
+    fn focus_win(&mut self, w: usize) {
+        if w == self.cur {
+            return;
+        }
+        let Some(i) = self.others.iter().position(|(n, _)| *n == w) else { return };
+        let (_, mut st) = self.others.remove(i);
+        self.swap_win(&mut st);
+        self.others.push((self.cur, st));
+        self.cur = w;
+    }
+
+    /// The window a tab is in.
+    fn win_of_tab(&self, id: TabId) -> Option<usize> {
+        if self.tabs.get(id).is_some() {
+            return Some(self.cur);
+        }
+        self.others.iter().find(|(_, s)| s.tabs.get(id).is_some()).map(|(n, _)| *n)
+    }
+
+    /// Run `f` for each window (each one in turn in App's fields), then come
+    /// back to the window that was current.
+    fn each_window(&mut self, f: impl Fn(&mut Self)) {
+        let back = self.cur;
+        let all: Vec<usize> = std::iter::once(self.cur).chain(self.others.iter().map(|(n, _)| *n)).collect();
+        for w in all {
+            self.focus_win(w);
+            f(self);
+        }
+        self.focus_win(back);
+    }
+
+    /// Open a new window with `tabs` (and the moved tab's page, if any), and
+    /// make it current. `at` is where on screen it goes (top-left).
+    fn new_window(
+        &mut self,
+        target: &EventLoopWindowTarget<Ev>,
+        at: Option<(f64, f64)>,
+        tabs: TabManager,
+        moved: Option<(TabId, WebView)>,
+    ) -> Option<usize> {
+        let n = self.next_win;
+        let (w, h) = self.size;
+        use tao::platform::windows::WindowBuilderExtWindows;
+        let mut wb = WindowBuilder::new()
+            .with_title("Rust Browser")
+            .with_decorations(false)
+            .with_undecorated_shadow(true)
+            .with_min_inner_size(tao::dpi::LogicalSize::new(480.0, 300.0))
+            .with_inner_size(tao::dpi::LogicalSize::new(w.max(800.0), h.max(500.0)))
+            .with_background_color(bg_color(&self.settings.theme))
+            .with_window_icon(
+                tao::window::Icon::from_rgba(include_bytes!("../assets/icon-64.rgba").to_vec(), 64, 64).ok(),
+            );
+        if let Some((x, y)) = at {
+            wb = wb.with_position(tao::dpi::LogicalPosition::new(x, y));
+        }
+        let window = match wb.build(target) {
+            Ok(w) => w,
+            Err(e) => {
+                log(&format!("new window: {e}"));
+                return None;
+            }
+        };
+        let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+        let wid = window.id();
+        let host = Host::new(window);
+        let bar = self.bar_h();
+        let chrome = match make_chrome(&host, &mut self.ctx, &self.proxy, &self.engine, &self.settings.theme, (size.width, bar), n) {
+            Ok(c) => c,
+            Err(e) => {
+                log(&format!("new window toolbar: {e}"));
+                return None;
+            }
+        };
+        if let Some((_, v)) = &moved {
+            use tao::platform::windows::WindowExtWindows;
+            use wry::WebViewExtWindows;
+            let _ = v.reparent(host.window.hwnd());
+        }
+        let mut views = HashMap::new();
+        if let Some((id, v)) = moved {
+            views.insert(id, v);
+        }
+        let active = tabs.active_id().or_else(|| tabs.tabs().first().map(|t| t.id));
+        self.others.push((
+            n,
+            WinState {
+                host,
+                chrome,
+                chrome_ready: false,
+                views,
+                tabs,
+                size: (size.width, size.height),
+                palette_open: false,
+                fullscreen: false,
+                was_maximized: false,
+                bw_popup: None,
+                menu: None,
+                bg_click: None,
+                bg_last: None,
+                perm_prompt: None,
+                perm_queue: Vec::new(),
+                site_origin: None,
+                spare: None,
+                spare_pending: false,
+                prerender: None,
+            },
+        ));
+        self.next_win += 1;
+        self.win_ids.insert(wid, n);
+        self.close_popup();
+        self.focus_win(n);
+        if let Some(id) = active {
+            self.activate(id);
+        }
+        self.layout();
+        self.dirty = true;
+        Some(n)
+    }
+
+    /// A tab was dragged off the tab strip: move it into a window of its
+    /// own, where it was dropped. Its page moves with it, still loaded.
+    fn tear_off(&mut self, target: &EventLoopWindowTarget<Ev>, id: TabId, x: f64, y: f64) {
+        let Some(w) = self.win_of_tab(id) else { return };
+        self.focus_win(w);
+        if self.tabs.len() < 2 {
+            return;
+        }
+        self.close_popup();
+        let view = self.views.remove(&id);
+        if let Some(v) = &view {
+            let _ = v.set_visible(false);
+        }
+        let Some((tab, next)) = self.tabs.detach(id) else { return };
+        if let Some(n) = next {
+            self.activate(n);
+        }
+        self.render();
+        let mut tm = TabManager::with_id_base(id_base(self.next_win));
+        tm.adopt(tab);
+        tm.activate(id, now_ms());
+        // The pointer ends up over the new window's tab, near its left.
+        let at = Some((x - 90.0, (y - 18.0).max(0.0)));
+        if self.new_window(target, at, tm, view.map(|v| (id, v))).is_some() {
+            log(&format!("tab {id} moved to window {}", self.cur));
+        }
+    }
+
+    /// A tab from another window was dropped on this window's tab strip.
+    fn take_tab_from(&mut self, id: TabId, to: usize) {
+        let here = self.cur;
+        let Some(w) = self.win_of_tab(id).filter(|&w| w != here) else { return };
+        self.focus_win(w);
+        self.close_popup();
+        let view = self.views.remove(&id);
+        let Some((tab, next)) = self.tabs.detach(id) else {
+            self.focus_win(here);
+            return;
+        };
+        let emptied = self.tabs.is_empty();
+        if let Some(n) = next {
+            self.activate(n);
+        }
+        self.render();
+        self.focus_win(here);
+        if let Some(v) = view {
+            use tao::platform::windows::WindowExtWindows;
+            use wry::WebViewExtWindows;
+            let _ = v.reparent(self.host.window.hwnd());
+            self.views.insert(id, v);
+        }
+        self.tabs.adopt(tab);
+        self.tabs.move_to(id, to);
+        self.activate(id);
+        self.layout();
+        if emptied {
+            self.close_window(w);
+            self.focus_win(here);
+        }
+        self.dirty = true;
+    }
+
+    /// Close window `w` (not the last one): its tabs go with it.
+    fn close_window(&mut self, w: usize) {
+        if self.others.is_empty() {
+            self.exit = Some(false);
+            return;
+        }
+        self.focus_win(w);
+        self.close_popup();
+        for id in self.tabs.tabs().iter().map(|t| t.id).collect::<Vec<_>>() {
+            self.shield.borrow_mut().forget(id);
+        }
+        // Swap another window in; this one's things are dropped with `st`.
+        let (n, mut st) = self.others.remove(0);
+        self.swap_win(&mut st);
+        self.cur = n;
+        self.win_ids.retain(|_, v| *v != w);
+        st.views.clear();
+        st.spare = None;
+        drop(st);
+        self.dirty = true;
+        self.render();
     }
 
     fn save_placement(&mut self) {
@@ -1871,7 +2181,8 @@ impl App {
     /// Make a new spare webview a moment after the last one was used, when
     /// the browser is idle.
     fn schedule_spare(&mut self) {
-        if self.spare.is_some() || self.spare_pending {
+        // Only the first window keeps a page view ready.
+        if self.spare.is_some() || self.spare_pending || self.cur != 0 {
             return;
         }
         self.spare_pending = true;
@@ -1901,7 +2212,7 @@ impl App {
 
     /// Make the spare now if there isn't one (no delay: it's about to be used).
     fn warm_spare(&mut self) {
-        if self.spare.is_none() && !self.spare_pending {
+        if self.spare.is_none() && !self.spare_pending && self.cur == 0 {
             self.spare_pending = true;
             self.make_spare();
         }
@@ -2590,6 +2901,11 @@ impl App {
                     self.list_perms(Some((origin, m["x"].as_f64().unwrap_or(0.0))));
                 }
             }
+            "tab_tear" => {
+                if let Some(id) = id {
+                    self.tear = Some((id, m["x"].as_f64().unwrap_or(100.0), m["y"].as_f64().unwrap_or(100.0)));
+                }
+            }
             "tab_menu" => {
                 if let Some(id) = id {
                     self.tab_menu(id, m["x"].as_f64().unwrap_or(0.0));
@@ -2649,6 +2965,11 @@ impl App {
             }
             "move" => {
                 if let (Some(id), Some(to)) = (id, m["to"].as_u64()) {
+                    if self.tabs.get(id).is_none() {
+                        // Dropped here from another window.
+                        self.take_tab_from(id, to as usize);
+                        return;
+                    }
                     self.tabs.move_to(id, to as usize);
                     self.dirty = true;
                     self.render();
@@ -3311,8 +3632,11 @@ impl App {
         if self.history_rev != self.sent_rev {
             self.send_predictions();
         }
-        self.enforce_memory_policy();
-        self.suspend_idle_tabs();
+        self.each_window(|a| {
+            a.enforce_memory_policy();
+            a.suspend_idle_tabs();
+        });
+        self.focus_win(0);
         self.drop_idle_spare();
         if self.guard_loaded.elapsed() > Duration::from_secs(24 * 3600) {
             self.load_guard_lists();
@@ -3329,17 +3653,12 @@ impl App {
             self.forget_saved_browsing();
             return;
         }
-        let active = self
-            .tabs
-            .session()
-            .iter()
-            .position(|t| Some(t.id) == self.tabs.active_id())
-            .unwrap_or(0);
-        let s = Session {
-            tabs: self.tabs.session(),
-            active,
-            islands: self.tabs.islands().to_vec(),
-        };
+        let mut all: Vec<(usize, Session)> = vec![(self.cur, Session::of(&self.tabs))];
+        all.extend(self.others.iter().map(|(n, w)| (*n, Session::of(&w.tabs))));
+        all.sort_by_key(|(n, _)| *n);
+        let mut it = all.into_iter().map(|(_, s)| s);
+        let mut s = it.next().unwrap_or_default();
+        s.windows = it.filter(|w| !w.tabs.is_empty()).collect();
         if let Ok(bytes) = serde_json::to_vec(&s) {
             let _ = browser_core::write_atomic(&self.paths.session, &bytes);
         }
@@ -3368,7 +3687,7 @@ impl PrivateHandoff {
             .position(|t| Some(t.id) == app.tabs.active_id())
             .unwrap_or(0);
         let v = json!({
-            "session": Session { tabs: app.tabs.session(), active, islands: app.tabs.islands().to_vec() },
+            "session": Session { tabs: app.tabs.session(), active, islands: app.tabs.islands().to_vec(), windows: Vec::new() },
             "history": app.history,
         });
         let _ = browser_core::write_atomic(&Self::path(dir), v.to_string().as_bytes());
@@ -3626,7 +3945,7 @@ fn main() -> wry::Result<()> {
             .with_navigation_handler(|url| is_own_page_source(&url))
             .with_ipc_handler(move |r| {
                 if is_own_page_source(&r.uri().to_string()) {
-                    let _ = p.send_event(Ev::Chrome(r.into_body()));
+                    let _ = p.send_event(Ev::Chrome(0, r.into_body()));
                 }
             });
         match host.build(host::platform_builder(b, &engine)) {
@@ -3692,6 +4011,11 @@ fn main() -> wry::Result<()> {
         bm_open_import: std::cell::Cell::new(false),
         dl_polling: false,
         perm_prompt: None,
+        cur: 0,
+        others: Vec::new(),
+        next_win: 1,
+        win_ids: HashMap::new(),
+        tear: None,
         perm_queue: Vec::new(),
         site_origin: None,
         load_gen: 0,
@@ -3793,8 +4117,11 @@ fn main() -> wry::Result<()> {
                 .unwrap_or_default(),
         ),
     };
-    if let Some(saved) = saved {
+    app.win_ids.insert(app.host.window.id(), 0);
+    let mut extra = Vec::new();
+    if let Some(mut saved) = saved {
         let n = saved.tabs.len();
+        extra = std::mem::take(&mut saved.windows);
         app.tabs.restore_with_islands(saved.tabs, saved.islands, now_ms());
         first = app.tabs.nth(saved.active.min(n.saturating_sub(1)));
     }
@@ -3808,6 +4135,17 @@ fn main() -> wry::Result<()> {
             app.new_tab(NEWTAB_URL, false);
         }
     }
+    // Windows that had tabs dragged into them last time.
+    for w in extra.into_iter().filter(|w| !w.tabs.is_empty()) {
+        let mut tm = TabManager::with_id_base(id_base(app.next_win));
+        let n = w.tabs.len();
+        tm.restore_with_islands(w.tabs, w.islands, now_ms());
+        if let Some(id) = tm.nth(w.active.min(n - 1)) {
+            tm.activate(id, now_ms());
+        }
+        app.new_window(&event_loop, None, tm, None);
+    }
+    app.focus_win(0);
 
     // Safety net: show the window even if the UI never reports ready.
     let p = proxy.clone();
@@ -3826,10 +4164,28 @@ fn main() -> wry::Result<()> {
         }
     });
 
-    event_loop.run(move |event, _, control_flow| {
+    event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
+        // Point App at the window this event is about.
+        match &event {
+            Event::UserEvent(Ev::Chrome(w, _)) => app.focus_win(*w),
+            Event::UserEvent(
+                Ev::Page(id, _) | Ev::LoadWatch(id, _) | Ev::SwCheck(id) | Ev::PrewakeExpired(id) | Ev::Blocked(id),
+            ) if *id != 0 => {
+                if let Some(w) = app.win_of_tab(*id) {
+                    app.focus_win(w);
+                }
+            }
+            Event::UserEvent(Ev::Page(0, _) | Ev::MakeSpare | Ev::PrerenderExpired(_)) => app.focus_win(0),
+            Event::WindowEvent { window_id, .. } => {
+                if let Some(&w) = app.win_ids.get(window_id) {
+                    app.focus_win(w);
+                }
+            }
+            _ => {}
+        }
         match event {
-            Event::UserEvent(Ev::Chrome(m)) => app.on_chrome(&m),
+            Event::UserEvent(Ev::Chrome(_, m)) => app.on_chrome(&m),
             // Events from the spare webview (no tab yet): a page loading ahead.
             Event::UserEvent(Ev::Page(0, ev)) => app.on_spare_page(ev),
             Event::UserEvent(Ev::Page(id, ev)) => app.on_page(id, ev),
@@ -3908,12 +4264,26 @@ fn main() -> wry::Result<()> {
             Event::WindowEvent {
                 event: WindowEvent::Focused(true),
                 ..
-            } => app.refresh_options(),
+            } => {
+                app.refresh_options();
+                // Bookmarks, downloads and the like may have changed in
+                // another window.
+                app.render();
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => app.exit = Some(false),
             _ => {}
+        }
+        if let Some((id, x, y)) = app.tear.take() {
+            app.tear_off(target, id, x, y);
+        }
+        // Closing a window when there are others closes just that one.
+        if app.exit == Some(false) && !app.others.is_empty() {
+            app.exit = None;
+            let w = app.cur;
+            app.close_window(w);
         }
         if let Some(restart) = app.exit.take() {
             app.save();
@@ -3927,6 +4297,12 @@ fn main() -> wry::Result<()> {
             app.spare = None;
             app.views.clear();
             app.host.window.set_visible(false);
+            for (_, w) in app.others.iter_mut() {
+                w.bw_popup = None;
+                w.menu = None;
+                w.views.clear();
+                w.host.window.set_visible(false);
+            }
             if restart {
                 relaunch(&app.exe);
             } else {
