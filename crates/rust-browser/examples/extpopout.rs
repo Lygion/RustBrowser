@@ -5,7 +5,8 @@
 //! the same with a page and a panel, and prints every half second what is on
 //! screen where the panel should be, plus each event the engine sends.
 //! `mini` uses a tiny extension that creates, moves and closes its window
-//! the way Bitwarden does; `bitwarden` clicks the real autofill menu.
+//! the way Bitwarden does; `bitwarden` opens the real unlock window. `guard`
+//! adds the fix the app uses.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -31,8 +32,6 @@ const PAGE: &str = r#"<!doctype html><title>login</title><body style="margin:0;b
 unsafe extern "system" {
     fn GetDC(h: isize) -> isize;
     fn ReleaseDC(h: isize, dc: isize) -> i32;
-    fn SetCursorPos(x: i32, y: i32) -> i32;
-    fn mouse_event(flags: u32, dx: u32, dy: u32, data: u32, extra: usize);
 }
 #[link(name = "gdi32")]
 unsafe extern "system" {
@@ -48,29 +47,16 @@ fn pixel(x: i32, y: i32) -> String {
     }
 }
 
-fn click(x: i32, y: i32) {
-    unsafe {
-        SetCursorPos(x, y);
-        std::thread::sleep(Duration::from_millis(150));
-        mouse_event(2, 0, 0, 0, 0);
-        std::thread::sleep(Duration::from_millis(60));
-        mouse_event(4, 0, 0, 0, 0);
-    }
-}
-
 #[derive(Debug)]
 enum Ev {
     Log(String),
     Ready(String),
     NewWindow(String),
     Close,
-    Click(i32, i32),
     Sample,
-    Reload,
     Fallback(String),
     /// Look at the panel's place, like the app does.
     Guard,
-    Gone,
     Quit,
 }
 
@@ -188,28 +174,17 @@ fn main() {
         match event {
             Event::NewEvents(StartCause::Init) => {
                 later(&proxy, 500, Ev::Sample);
-                later(&proxy, if mini { 16_000 } else { 45_000 }, Ev::Quit);
+                later(&proxy, 16_000, Ev::Quit);
             }
             Event::UserEvent(Ev::Log(m)) => say(format!("extension: {m}")),
             Event::UserEvent(Ev::Ready(id)) => {
                 say(format!("extension ready: {id}"));
                 let _ = page.load_url(&format!("http://127.0.0.1:{PORT}/"));
                 if !mini {
-                    // Load the page again once Bitwarden has started.
-                    later(&proxy, 8_000, Ev::Reload);
-                    // If its menu never showed, ask for its window directly.
+                    // The window its "Unlock account" button asks for. The button
+                    // itself needs a signed-in account.
                     let u = format!("chrome-extension://{id}/popup/index.html?uilocation=popout&singleActionPopout=auth_unlockExtension");
-                    later(&proxy, 31_000, Ev::Fallback(u));
-                    // Give Bitwarden time to start, then use its menu.
-                    for (ms, x, y) in [(10_000, 200, 62), (13_000, 200, 110), (16_000, 600, 500), (17_000, 200, 62), (20_000, 200, 130), (23_000, 600, 500), (24_000, 200, 62), (27_000, 200, 160)] {
-                        later(&proxy, ms, Ev::Click(x, y));
-                    }
-                }
-            }
-            Event::UserEvent(Ev::Click(x, y)) => {
-                if panel.is_none() {
-                    say(format!("click {x},{y}"));
-                    std::thread::spawn(move || click(x, y));
+                    later(&proxy, 6_000, Ev::Fallback(u));
                 }
             }
             Event::UserEvent(Ev::NewWindow(url)) => {
@@ -255,17 +230,10 @@ fn main() {
                     );
                 }
                 if guard {
-                    let p = proxy.clone();
-                    panel_fix::on_gone(&v, move || {
-                        let _ = p.send_event(Ev::Gone);
-                    });
-                    later(&proxy, 200, Ev::Guard);
+                    later(&proxy, 100, Ev::Guard);
                 }
                 let _ = v.focus();
                 panel = Some(v);
-            }
-            Event::UserEvent(Ev::Reload) => {
-                let _ = page.reload();
             }
             Event::UserEvent(Ev::Fallback(u)) => {
                 if panel.is_none() {
@@ -275,21 +243,22 @@ fn main() {
             }
             Event::UserEvent(Ev::Guard) => {
                 if let Some(v) = &panel {
-                    if panel_fix::keep_in_place(v) {
-                        say("GUARD: panel had moved, put back".into());
+                    let state = panel_fix::check(v);
+                    if state != panel_fix::State::InPlace {
+                        say(format!("GUARD: {state:?}"));
                     }
-                    later(&proxy, 200, Ev::Guard);
+                    if state == panel_fix::State::Gone {
+                        panel = None;
+                    } else {
+                        later(&proxy, 100, Ev::Guard);
+                    }
                 }
-            }
-            Event::UserEvent(Ev::Gone) => {
-                say("GUARD: panel is gone, closing it".into());
-                panel = None;
             }
             Event::UserEvent(Ev::Close) => say("panel: WindowCloseRequested".into()),
             Event::UserEvent(Ev::Sample) => {
                 let k = window.scale_factor();
                 let at = |x: f64, y: f64| pixel((x * k) as i32, (y * k) as i32);
-                let mut m = format!("screen: page {} menu {} {} panel {} {} {}", at(300.0, 600.0), at(200.0, 105.0), at(200.0, 135.0), at(790.0, 360.0), at(610.0, 70.0), at(970.0, 650.0));
+                let mut m = format!("screen: page {} panel {} {} {}", at(300.0, 600.0), at(790.0, 360.0), at(610.0, 70.0), at(970.0, 650.0));
                 if let Some(v) = &panel {
                     unsafe {
                         let c = v.controller();

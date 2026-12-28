@@ -3,6 +3,12 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.18 - 2026-12-28
+
+### Fixed
+- **Bitwarden's unlock page stays open.** After clicking "Unlock account" the page showed for a moment and vanished, while the Bitwarden button stayed lit. Bitwarden resizes its unlock window as it opens, and that moved the page out of its panel and off the browser. It's now kept in place.
+- When Bitwarden closes its own panel (after unlocking, for example), the toolbar button no longer stays lit.
+
 ## 0.9.17 - 2026-12-28
 
 ### Fixed

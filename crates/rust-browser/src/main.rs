@@ -19,6 +19,7 @@ mod default_browser;
 mod filters;
 mod downloads;
 mod host;
+mod panel;
 mod passwords;
 mod perms;
 mod shield;
@@ -183,6 +184,7 @@ pub enum Ev {
     Download(downloads::DlEv),
     /// Check on downloads in progress (their tab may be gone).
     DlPoll,
+    PanelCheck,
     /// A page loaded ahead of time wasn't opened: drop it (generation).
     PrerenderExpired(u64),
     /// Show the latest blocked-request count in the toolbar.
@@ -375,6 +377,8 @@ struct App {
     bw_status: String,
     /// The Bitwarden pop-up under its toolbar button, while open.
     bw_popup: Option<WebView>,
+    /// A look at the open Bitwarden panels is already on its way.
+    panel_watch: bool,
     /// An open drop-down menu (tab island or tab right-click) and its spot.
     menu: Option<Menu>,
     /// A middle-click / Ctrl+click on a link in this tab, and when.
@@ -946,8 +950,36 @@ impl App {
                 }
                 self.bw_popup = Some(v);
                 self.render();
+                self.watch_panels();
             }
             Err(e) => log(&format!("bitwarden pop-up: {e}")),
+        }
+    }
+
+    /// Look at the open panels in a moment, unless that's already planned.
+    fn watch_panels(&mut self) {
+        if std::mem::replace(&mut self.panel_watch, true) {
+            return;
+        }
+        let p = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = p.send_event(Ev::PanelCheck);
+        });
+    }
+
+    /// Bitwarden sizes and closes its "window" itself (its unlock page widens
+    /// it on opening, which took it out of the panel and off the browser).
+    /// Keep it in the panel, and close the panel when Bitwarden closes it.
+    fn check_panels(&mut self) {
+        self.panel_watch = false;
+        self.each_window(|a| match a.bw_popup.as_ref().map(panel::check) {
+            Some(panel::State::PutBack) => log("bitwarden panel had moved, put back"),
+            Some(panel::State::Gone) => a.close_popup(),
+            _ => {}
+        });
+        if self.bw_popup.is_some() || self.others.iter().any(|(_, w)| w.bw_popup.is_some()) {
+            self.watch_panels();
         }
     }
 
@@ -4020,6 +4052,7 @@ fn main() -> wry::Result<()> {
         bw_id: None,
         bw_status: String::new(),
         bw_popup: None,
+        panel_watch: false,
         menu: None,
         bg_click: None,
         bg_last: None,
@@ -4212,6 +4245,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(Ev::PrerenderExpired(g)) => app.prerender_expired(g),
             Event::UserEvent(Ev::Download(e)) => app.on_download(e),
             Event::UserEvent(Ev::DlPoll) => app.poll_downloads(),
+            Event::UserEvent(Ev::PanelCheck) => app.check_panels(),
             Event::UserEvent(Ev::Tick) => app.on_tick(),
             Event::UserEvent(Ev::CacheUsage(b)) => app.on_cache_usage(b),
             Event::UserEvent(Ev::PermList(list, site)) => app.on_perm_list(list, site),
