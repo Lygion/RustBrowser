@@ -23,6 +23,19 @@ jobs:
           Expand-Archive bw.zip $bw
           Remove-Item -Recurse -Force "$bw\_metadata" -ErrorAction SilentlyContinue
           "Bitwarden " + (Get-Content "$bw\manifest.json" | ConvertFrom-Json).version
+          # Report the window calls Bitwarden makes (in this test copy only).
+          $spy = @'
+          for (const n of ["create", "update", "remove"]) {
+            const f = chrome.windows[n].bind(chrome.windows);
+            chrome.windows[n] = (...a) => {
+              fetch("http://127.0.0.1:47615/log", { method: "POST", body: "windows." + n + " " + JSON.stringify(a) + " " + (new Error().stack || "").split("\n").slice(2, 7).join(" <") }).catch(() => {});
+              return f(...a);
+            };
+          }
+          '@
+          $sw = (Get-Content "$bw\manifest.json" | ConvertFrom-Json).background.service_worker
+          Set-Content "$bw\$sw" ($spy + "`n" + [IO.File]::ReadAllText("$bw\$sw")) -Encoding utf8
+          foreach ($f in "popup\main.js") { if (Test-Path "$bw\$f") { Set-Content "$bw\$f" ($spy + "`n" + [IO.File]::ReadAllText("$bw\$f")) -Encoding utf8 } }
           foreach ($t in @("mini", "$pwd\crates\rust-browser\examples\extpopout-mini"), @("bitwarden", $bw)) {
             "=== $($t[0])"
             $p = Start-Process $exe -ArgumentList "$env:RUNNER_TEMP\ep-$($t[0])", $t[1], $t[0] -PassThru -NoNewWindow -RedirectStandardOutput out.txt -RedirectStandardError err.txt

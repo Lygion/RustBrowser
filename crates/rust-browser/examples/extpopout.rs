@@ -187,7 +187,7 @@ fn main() {
                 let _ = page.load_url(&format!("http://127.0.0.1:{PORT}/"));
                 if !mini {
                     // Give Bitwarden time to start, then use its menu.
-                    for (ms, x, y) in [(12_000, 200, 62), (15_000, 140, 150), (18_000, 200, 62), (20_000, 140, 135), (23_000, 200, 62), (25_000, 140, 165)] {
+                    for (ms, x, y) in [(10_000, 200, 62), (13_000, 200, 110), (16_000, 600, 500), (17_000, 200, 62), (20_000, 200, 130), (23_000, 600, 500), (24_000, 200, 62), (27_000, 200, 160)] {
                         later(&proxy, ms, Ev::Click(x, y));
                     }
                 }
@@ -200,6 +200,9 @@ fn main() {
             }
             Event::UserEvent(Ev::NewWindow(url)) => {
                 say(format!("new window asked for: {url} (panel already open: {})", panel.is_some()));
+                if !url.starts_with("chrome-extension://") {
+                    return;
+                }
                 panel = None;
                 let p = proxy.clone();
                 let v = WebViewBuilder::new()
