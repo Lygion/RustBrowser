@@ -868,8 +868,10 @@ impl App {
             }
             Ev::PopupClose => self.close_popup(),
             Ev::PopupLink(url) => {
-                self.close_popup();
-                self.new_tab(&url, true);
+                if !self.extension_window(&url) {
+                    self.close_popup();
+                    self.new_tab(&url, true);
+                }
             }
             _ => {}
         }
@@ -891,6 +893,24 @@ impl App {
             self.close_popup();
             return;
         }
+        self.open_popup(None);
+    }
+
+    /// Bitwarden opens some of its own pages as a separate window (the
+    /// "Unlock account" button in a page's autofill menu, for one). Those
+    /// go in the Bitwarden panel, where the extension works, not in a tab.
+    fn extension_window(&mut self, url: &str) -> bool {
+        let Some(id) = self.bw_id.clone() else { return false };
+        if !url.starts_with(&format!("chrome-extension://{id}/")) {
+            return false;
+        }
+        self.close_popup();
+        self.open_popup(Some(url.to_string()));
+        true
+    }
+
+    /// Open the Bitwarden panel, on its usual page or on `url`.
+    fn open_popup(&mut self, url: Option<String>) {
         if !self.settings.bitwarden {
             self.open_internal(OPTIONS_URL);
             return;
@@ -918,7 +938,7 @@ impl App {
                 passwords::on_close_requested(&v, move || {
                     let _ = p2.send_event(Ev::PopupClose);
                 });
-                let _ = v.load_url(&format!("chrome-extension://{id}/{page}"));
+                let _ = v.load_url(&url.unwrap_or_else(|| format!("chrome-extension://{id}/{page}")));
                 let _ = v.focus();
                 // A click in the page closes the pop-up, like in Chrome.
                 if let Some(a) = self.active_view() {
@@ -3424,7 +3444,7 @@ impl App {
                 self.render();
             }
             PageEv::NewWindow(url) => {
-                if url.is_empty() || url.starts_with("javascript:") {
+                if url.is_empty() || url.starts_with("javascript:") || self.extension_window(&url) {
                     return;
                 }
                 // A middle-click or Ctrl+click on a link just before: open the

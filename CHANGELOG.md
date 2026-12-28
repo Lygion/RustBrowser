@@ -3,6 +3,11 @@
 Every release has a section here. The release workflow refuses to publish a
 version without one, and Rust Browser shows it before and after updating.
 
+## 0.9.17 - 2026-12-28
+
+### Fixed
+- **Bitwarden's "Unlock account" button works.** Clicking it in a page's autofill menu opened a broken tab with a `chrome-extension://` address. Pages that Bitwarden opens in a window of their own now open in the Bitwarden panel under the toolbar button, where you can unlock and go straight back to filling in.
+
 ## 0.9.16 - 2026-12-28
 
 ### New
